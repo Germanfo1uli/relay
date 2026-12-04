@@ -100,8 +100,11 @@ func Preflight(ctx context.Context) []Availability {
 			d := tls.Dialer{Config: &tls.Config{ServerName: "h2.cftunnel.com", MinVersion: tls.VersionTLS12, NextProtos: []string{"h2"}}}
 			connection, err := d.DialContext(probe, "tcp", "region1.v2.argotunnel.com:7844")
 			var verify *tls.CertificateVerificationError
-			if err != nil && !errors.As(err, &verify) {
+			if err != nil {
 				results[i].Code = "edgeUnavailable"
+				if errors.As(err, &verify) {
+					results[i].Code = "edgeUnverified"
+				}
 			}
 			if connection != nil {
 				_ = connection.Close()

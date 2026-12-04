@@ -137,6 +137,13 @@ pub fn start(
     if inner.quitting || runs.get(&port).is_some_and(|run| run.running.is_some()) {
         return Err("alreadyRunning");
     }
+    if provider != "cloudflare"
+        && runs
+            .values()
+            .any(|run| run.running.is_some() && run.view.provider == provider)
+    {
+        return Err("providerBusy");
+    }
     if runs.values().filter(|run| run.running.is_some()).count() >= 4 {
         return Err("tooManyTunnels");
     }
