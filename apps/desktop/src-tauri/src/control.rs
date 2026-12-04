@@ -113,7 +113,7 @@ fn dispatch(app: &AppHandle, request: Request) -> crate::model::Result<Value> {
             if !confirm(app, &language, port)? {
                 return Err("consentRequired");
             }
-            quick::start(app, &state, port, true)?;
+            quick::start(app, &state, port, true, "cloudflare")?;
             Ok(json!({"status":"connecting", "port":port}))
         }
         _ => Err("invalidRequest"),

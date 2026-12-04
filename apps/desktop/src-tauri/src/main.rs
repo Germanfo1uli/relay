@@ -809,6 +809,7 @@ fn main() {
             open_local,
             set_layout,
             quick::quick_start,
+            quick::quick_preflight,
             quick::quick_stop,
             quick::quick_check,
             quick::quick_link,

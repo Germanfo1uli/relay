@@ -21,11 +21,13 @@ export type Project = { id: number; name: string; ports: number[] };
 export type Service = { port: number; process: string; pid: number; framework: string | null; hint: "header" | "heuristic" | null };
 export type Health = { state: "unchecked" | "online" | "offline"; code: string | null; checkedAt: number | null };
 export type Activity = { tunnel: string; phase: Phase; at: number; code: string | null };
+export type Provider = "cloudflare" | "pinggy" | "localhost-run";
+export type ProviderAvailability = { id: Provider; code?: string };
 export type QuickStatus = "connecting" | "checking" | "published" | "reconnecting" | "offline" | "error" | "stopping" | "stopped";
-export type QuickTraffic = { method: string; path: string; status: number; elapsedMs: number; atMs: number; bytes: number; diagnostic: boolean };
+export type QuickTraffic = { method: string; path: string; status: number; elapsedMs: number; atMs: number; bytes: number; diagnostic: boolean ; requestHeaders?: Record<string, string>; responseHeaders?: Record<string, string> };
 export type QuickTunnel = {
   port: number; status: QuickStatus; publicUrl: string | null; code: string | null;
-  httpStatus: number | null; traffic: QuickTraffic[]; paused: boolean; active: boolean; checks: number;
+  httpStatus: number | null; traffic: QuickTraffic[]; paused: boolean; active: boolean; checks: number; provider: Provider; expiresAt: number | null;
 };
 export type Snapshot = { settings: Settings; tunnels: Tunnel[]; projects: Project[]; activity: Activity[]; health: Health; startedAt: number; quick: QuickTunnel[] };
 
@@ -57,7 +59,8 @@ export const api = {
   removeProject: (id: number) => invoke<void>("delete_project", { id }),
   membership: (id: number, port: number, add: boolean) => invoke<void>("set_membership", { id, port, add }),
   clear: () => invoke<void>("clear_local_data", { consent: true }),
-  quickStart: (port: number) => invoke<void>("quick_start", { port, consent: true }),
+  quickPreflight: () => invoke<ProviderAvailability[]>("quick_preflight"),
+  quickStart: (port: number, provider: Provider) => invoke<void>("quick_start", { port, provider, consent: true }),
   quickStop: (port: number) => invoke<void>("quick_stop", { port }),
   quickCheck: (port: number) => invoke<void>("quick_check", { port }),
   quickLink: (port: number, action: "copy" | "open") => invoke<void>("quick_link", { port, action }),

@@ -7,7 +7,7 @@ import {
   Link2, PencilLine, Play, QrCode, RadioTower, Search, Settings2, Square, Terminal, Trash2,
 } from "lucide-react";
 import { activePhase, api, desktop, initialSnapshot, openLocal, setCompactWindow } from "./api";
-import type { Gateway, Health, Language, Page, Project, Settings, Theme, Tunnel, TunnelInput } from "./api";
+import type { Gateway, Health, Language, Page, Provider, Project, Settings, Theme, Tunnel, TunnelInput } from "./api";
 import { demoServices, demoSnapshot } from "./demo";
 import { describe, translate } from "./i18n";
 import type { T } from "./i18n";
@@ -18,7 +18,7 @@ import type { TunnelActions } from "./workspace";
 import { Wizard } from "./wizard";
 import { Palette } from "./palette";
 import { design } from "./design";
-import { newTour, QuickCoach, QuickProviderInfo, QuickPublications, quickMessage, quickText, readTour, saveTour } from "./quick-ui";
+import { newTour, QuickCoach, QuickProviderInfo, QuickPublications, providerLabel, providerTerms, quickMessage, quickText, readTour, saveTour } from "./quick-ui";
 import type { QuickActions, Tour } from "./quick-ui";
 
 const pages = [
@@ -58,6 +58,11 @@ export function App() {
   const demoLanguage = useWorkspace((workspace) => workspace.demoLanguage);
   const demoPrefs = useWorkspace((workspace) => workspace.demoPrefs);
   const [dialog, setDialog] = useState<Modal | null>(null);
+  const [providerChoice, setProviderChoice] = useState<Provider | null>(null);
+  const providerCheck = useQuery({ queryKey: ["quick-preflight"], queryFn: api.quickPreflight,
+    enabled: dialog?.kind === "quick-publish" && !dialog.managed, staleTime: 30_000, retry: false });
+  const recommended = providerCheck.data?.find((provider) => !provider.code)?.id;
+  const provider = providerChoice ?? recommended ?? "cloudflare";
   const [menu, setMenu] = useState<Menu | null>(null);
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState("");
@@ -136,7 +141,7 @@ export function App() {
     return () => window.clearTimeout(timeout);
   }, [toast]);
 
-  const open = (next: Modal) => { setMenu(null); setFailure(""); setDialog(next); };
+  const open = (next: Modal) => { setProviderChoice(null); setMenu(null); setFailure(""); setDialog(next); };
   const dismiss = () => { if (!pending) { setDialog(null); setFailure(""); } };
 
   function newTunnel(port = 0, project?: number) {
@@ -167,6 +172,7 @@ export function App() {
         setFailure("");
         if (quickMode) {
           go("services");
+          setProviderChoice(null);
           setDialog({ kind: "quick-publish", port: 0 });
         } else {
           setDialog({ kind: "tunnel", input: { id: null, name: "", label: "", port: 0, projectId: null } });
@@ -438,7 +444,7 @@ export function App() {
         event.preventDefault();
         const port = Number(inputValue(event, "quick-port"));
         setPending(true); setFailure("");
-        const publish = dialog.managed ? api.managedPublish(port) : api.quickStart(port);
+        const publish = dialog.managed ? api.managedPublish(port) : api.quickStart(port, provider);
         void publish.then(async (id) => {
           if (typeof id === "number") {
             setSelectedId(id); setProjectId(null); route("tunnels");
@@ -449,10 +455,22 @@ export function App() {
           .finally(() => setPending(false));
       }}>
         <p>{dialog.managed ? t("publicWarning") : q.warning}</p>
+        {!dialog.managed && <>
+          <Field label={q.providerLabel} hint={providerTerms(provider, lang)}>
+            <select value={provider} onChange={(event) => setProviderChoice(event.target.value as Provider)}>
+              {(["cloudflare", "localhost-run", "pinggy"] as const).map((id) => {
+                const code = providerCheck.data?.find((entry) => entry.id === id)?.code;
+                return <option key={id} value={id}>{providerLabel(id)}{id === recommended ? ` · ${q.recommended}` : code ? ` · ${q.unavailable}` : ""}</option>;
+              })}
+            </select>
+          </Field>
+          {providerCheck.isFetching && <span role="status">{q.preflight}</span>}
+          {!providerCheck.isFetching && (providerCheck.isError || !recommended) && <Banner tone="warn">{q.noProvider}</Banner>}
+        </>}
         {failure && <Banner>{failure}</Banner>}
         <Field label={q.port}><input name="quick-port" type="number" min={1} max={65535} required defaultValue={dialog.port || ""}/></Field>
         <div className="dialog-actions"><Button onClick={dismiss}>{t("cancel")}</Button>
-          <Button type="submit" tone="primary" icon={Play} loading={pending}>{t("publish")}</Button></div>
+          <Button type="submit" tone="primary" icon={Play} loading={pending} disabled={!dialog.managed && providerCheck.isFetching}>{t("publish")}</Button></div>
       </form>}
       {dialog.kind === "project" && <form className="form dialog-form" onSubmit={(event) => {
         event.preventDefault(); const name = inputValue(event, "project-name");
