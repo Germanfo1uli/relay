@@ -1,7 +1,10 @@
 use crate::model::Result;
 use zeroize::Zeroizing;
 
+#[cfg(not(feature = "qa-capture"))]
 const SERVICE: &str = "dev.relay.desktop.device";
+#[cfg(feature = "qa-capture")]
+const SERVICE: &str = "dev.relay.desktop.qa.device";
 
 fn account(server: &str, name: &str) -> String {
     format!("{server}|{name}")

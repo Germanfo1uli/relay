@@ -255,7 +255,6 @@ kbd { border: var(--rule); border-radius: 4px; background: var(--raised); paddin
 .wizard-row { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(80px,.5fr); gap: 9px; }
 .device-scope { display: flex; align-items: center; gap: 8px; padding: 6px 0; color: var(--muted); font-size: 11px; }
 .device-scope svg { color: var(--accent-text); }
-.wizard-help { color: var(--muted); font-size: 11px; }
 .setup-help { position: fixed; right: 14px; bottom: 12px; }
 
 .service-list { border-top: var(--rule); }
@@ -383,7 +382,7 @@ kbd { border: var(--rule); border-radius: 4px; background: var(--raised); paddin
 .loading-view { display: grid; place-content: center; justify-items: center; gap: 7px; min-height: 65vh; color: var(--muted); }
 .spin { animation: spin .85s linear infinite; }
 @keyframes spin { to { transform: rotate(1turn); } }
-@keyframes settle { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes settle { from { transform: translateY(3px); } to { transform: translateY(0); } }
 @keyframes beacon { from { opacity: .55; } to { opacity: 1; } }
 @keyframes signal { 0% { opacity: 0; left: 7px; } 18% { opacity: 1; } 80% { opacity: 1; } 100% { opacity: 0; left: calc(100% - 10px); } }
 

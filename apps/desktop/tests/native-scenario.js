@@ -3,7 +3,7 @@ globalThis.q = {
   has(text) {
     return document.body.innerText.includes(text);
   },
-  click(text, root = document) {
+  click(text, root = document.querySelector("dialog[open]") || document) {
     const button = [...root.querySelectorAll("button")].find((item) =>
       !item.disabled && item.getClientRects().length && (
         item.innerText.trim() === text ||

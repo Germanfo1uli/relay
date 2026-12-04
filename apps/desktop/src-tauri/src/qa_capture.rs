@@ -85,13 +85,23 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
             let _ = capture(&window, output);
         });
     });
-    if let Some(data) = fixture()
-        && let Some(window) = app.get_webview_window("main")
-    {
+    if let Some(window) = app.get_webview_window("main") {
+        let data = fixture();
         std::thread::spawn(move || {
-            let result = scenario(&window, &folder, &data);
+            let result = (|| {
+                wait(
+                    &window,
+                    "document.querySelector('.welcome-scene h1, .work-canvas h1')",
+                )?;
+                std::fs::write(folder.join("ready-ms"), crate::model::now().to_string())
+                    .map_err(|error| error.to_string())?;
+                data.as_ref()
+                    .map(|fixture| scenario(&window, &folder, fixture))
+                    .transpose()
+            })();
             let report = match result {
-                Ok(data) => data,
+                Ok(Some(data)) => data,
+                Ok(None) => return,
                 Err(error) => serde_json::json!({ "status": "failed", "error": error }),
             };
             let _ = std::fs::write(folder.join("scenario.json"), report.to_string());
@@ -170,16 +180,33 @@ fn wait(window: &WebviewWindow, expression: &str) -> TestResult<()> {
     }
     let screen = eval(
         window,
-        "return document.querySelector('h1,h2')?.textContent || location.href",
+        "return [document.querySelector('main h1')?.textContent, document.querySelector('dialog[open] h2')?.textContent].filter(Boolean).join(' → ') || location.href",
     )
     .unwrap_or_default();
     Err(format!("waiting for {expression}; screen {screen}"))
 }
 
 fn shot(window: &WebviewWindow, folder: &Path, name: &str) -> TestResult<()> {
-    // Match the screenshot to the settled state after short UI transitions.
-    std::thread::sleep(Duration::from_millis(220));
+    if !snapshots_enabled() {
+        return Ok(());
+    }
+    wait(window, "!document.querySelector('.toast')")?;
+    // WebKit can throttle animations when the QA window is in the background.
+    eval(
+        window,
+        "
+        for (const animation of document.getAnimations()) {
+            if (Number.isFinite(animation.effect?.getComputedTiming().endTime)) {
+                animation.finish();
+            }
+        }
+    ",
+    )?;
     capture(window, folder.join(format!("{name}.tiff")))
+}
+
+fn snapshots_enabled() -> bool {
+    std::env::var_os("RELAY_QA_NO_SNAPSHOTS").is_none()
 }
 
 fn scenario(
@@ -187,9 +214,7 @@ fn scenario(
     folder: &Path,
     fixture: &Fixture,
 ) -> TestResult<serde_json::Value> {
-    let startup = Instant::now();
     wait(window, "document.querySelector('.welcome-scene h1')")?;
-    let first_screen_ms = startup.elapsed().as_millis();
     eval(window, include_str!("../../tests/native-scenario.js"))?;
     let a = fixture
         .tunnels
@@ -261,7 +286,7 @@ fn scenario(
     eval(window, "q.click('Publish tunnel');")?;
     wait(
         window,
-        "document.querySelectorAll('.tunnel-row.connected').length === 2",
+        "document.querySelectorAll('.tunnel-row.connected').length === 2 && !document.querySelector('dialog[open]')",
     )?;
     shot(window, folder, "04-tunnels")?;
     eval(
@@ -269,8 +294,12 @@ fn scenario(
         "window.dispatchEvent(new KeyboardEvent('keydown', { key:'k', metaKey:true, bubbles:true }));",
     )?;
     wait(window, "document.querySelector('.palette-dialog[open]')")?;
-    shot(window, folder, "08-command-palette")?;
     eval(window, "q.input('Find a command','Copy link');")?;
+    wait(
+        window,
+        "document.querySelectorAll('.palette-results [role=option]').length === 2",
+    )?;
+    shot(window, folder, "08-command-palette")?;
     eval(window, "q.key('ArrowDown');")?;
     eval(window, "q.key('Enter');")?;
     wait(window, "q.has('Public link copied')")?;
@@ -290,9 +319,30 @@ fn scenario(
         "document.querySelectorAll('.tunnel-row.connected').length === 2",
     )?;
     shot(window, folder, "10-light-theme")?;
+
+    window
+        .set_size(tauri::LogicalSize::new(700.0, 500.0))
+        .map_err(|error| error.to_string())?;
+    wait(
+        window,
+        "innerWidth <= 710 && document.querySelector('.route-main').getBoundingClientRect().width > 0",
+    )?;
+    eval(
+        window,
+        "q.set(document.querySelector('.search-field input'), 'relay-no-match');",
+    )?;
+    wait(window, "document.querySelector('.lined-empty')")?;
+    eval(
+        window,
+        "q.set(document.querySelector('.search-field input'), '');",
+    )?;
+    wait(
+        window,
+        "document.querySelectorAll('.tunnel-row.connected').length === 2",
+    )?;
     Ok(serde_json::json!({
-        "status": "passed", "screenshots": 10, "first_screen_after_native_setup_ms": first_screen_ms,
+        "status": "passed", "screenshots": if snapshots_enabled() { 10 } else { 0 },
         "first_publish_command_to_webview_connected_ms": first_tunnel_ms,
-        "verified": ["wizard", "TLS", "Keychain", "two tunnels", "discovery", "projects", "command palette", "clipboard", "light and dark", "English and Russian"],
+        "verified": ["wizard", "TLS", "Keychain", "two tunnels", "discovery", "projects", "command palette", "clipboard", "light and dark", "English and Russian", "700px window", "empty filter results"],
     }))
 }
