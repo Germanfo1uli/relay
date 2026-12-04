@@ -1,0 +1,6 @@
+.git
+bin
+infra
+tests
+docs
+*.md
