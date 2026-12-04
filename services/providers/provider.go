@@ -8,11 +8,12 @@ import (
 )
 
 type Event struct {
-	Status     string   `json:"status"`
-	PublicURL  string   `json:"publicUrl,omitempty"`
-	Code       string   `json:"code,omitempty"`
-	HTTPStatus int      `json:"httpStatus,omitempty"`
-	Traffic    *Traffic `json:"traffic,omitempty"`
+	Status     string        `json:"status"`
+	PublicURL  string        `json:"publicUrl,omitempty"`
+	Code       string        `json:"code,omitempty"`
+	HTTPStatus int           `json:"httpStatus,omitempty"`
+	Health     WebsiteHealth `json:"health"`
+	Traffic    *Traffic      `json:"traffic,omitempty"`
 }
 
 type Traffic struct {

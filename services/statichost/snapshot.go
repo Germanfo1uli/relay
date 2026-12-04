@@ -1,0 +1,151 @@
+package statichost
+
+import (
+	"archive/zip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+
+	"relay.local/relay/packages/protocol"
+)
+
+const (
+	MaxArchive  = 64 << 20
+	maxExpanded = 128 << 20
+	maxEntry    = 32 << 20
+	maxEntries  = 4096
+)
+
+var ErrArchive = errors.New("invalid or oversized static-site ZIP")
+
+func Snapshot(ctx context.Context, storage, account, site string, source io.Reader) (string, error) {
+	if !protocol.IsLabel(account) || !protocol.IsLabel(site) {
+		return "", errors.New("account and site must be DNS labels")
+	}
+	parent := filepath.Join(storage, account, site)
+	if err := os.MkdirAll(parent, 0700); err != nil {
+		return "", err
+	}
+	work, err := os.MkdirTemp(parent, ".upload-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(work)
+	input, err := os.Create(filepath.Join(work, "upload.zip"))
+	if err != nil {
+		return "", err
+	}
+	defer input.Close()
+	hash := sha256.New()
+	n, err := io.Copy(io.MultiWriter(input, hash), io.LimitReader(source, MaxArchive+1))
+	if err != nil || n > MaxArchive {
+		return "", ErrArchive
+	}
+	archive, err := zip.NewReader(input, n)
+	if err != nil || len(archive.File) > maxEntries {
+		return "", ErrArchive
+	}
+	payload := filepath.Join(work, "files")
+	if err := os.Mkdir(payload, 0700); err != nil {
+		return "", err
+	}
+	var total uint64
+	seen := make(map[string]bool)
+	for _, entry := range archive.File {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		name := strings.TrimSuffix(entry.Name, "/")
+		fold := strings.ToLower(name)
+		if !safeName(name, entry.FileInfo().IsDir()) || seen[fold] {
+			return "", ErrArchive
+		}
+		seen[fold] = true
+		target := filepath.Join(payload, filepath.FromSlash(name))
+		if entry.FileInfo().IsDir() {
+			if entry.Mode().Type() != fs.ModeDir {
+				return "", ErrArchive
+			}
+			if err := os.MkdirAll(target, 0700); err != nil {
+				return "", err
+			}
+			continue
+		}
+		size := entry.UncompressedSize64
+		if !entry.Mode().IsRegular() || size > maxEntry || total+size > maxExpanded {
+			return "", ErrArchive
+		}
+		total += size
+		if err := writeEntry(entry, target); err != nil {
+			return "", err
+		}
+	}
+	index, err := os.Stat(filepath.Join(payload, "index.html"))
+	if err != nil || !index.Mode().IsRegular() || index.Size() == 0 {
+		return "", errors.New("static build must contain index.html at the ZIP root")
+	}
+	version := hex.EncodeToString(hash.Sum(nil))
+	destination := filepath.Join(parent, version)
+	if err := os.Rename(payload, destination); err != nil {
+		if info, statErr := os.Stat(destination); statErr != nil || !info.IsDir() {
+			return "", err
+		}
+	}
+	return version, nil
+}
+
+func writeEntry(entry *zip.File, target string) error {
+	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+		return err
+	}
+	src, err := entry.Open()
+	if err != nil {
+		return ErrArchive
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	n, copyErr := io.Copy(dst, io.LimitReader(src, int64(entry.UncompressedSize64)+1))
+	if closeErr := dst.Close(); closeErr != nil {
+		return closeErr
+	}
+	if copyErr != nil || uint64(n) != entry.UncompressedSize64 {
+		return ErrArchive
+	}
+	return nil
+}
+
+func safeName(name string, directory bool) bool {
+	if !fs.ValidPath(name) || name == "." || len(name) > 1024 || strings.ContainsAny(name, "\\:\x00") {
+		return false
+	}
+	for _, part := range strings.Split(strings.ToLower(name), "/") {
+		if strings.HasPrefix(part, ".") || part == "node_modules" {
+			return false
+		}
+		for _, character := range part {
+			if character < ' ' || character == 127 {
+				return false
+			}
+		}
+	}
+	if directory {
+		return true
+	}
+	switch strings.ToLower(path.Ext(name)) {
+	case ".html", ".htm", ".css", ".js", ".mjs", ".json", ".webmanifest", ".xml", ".txt",
+		".svg", ".png", ".jpeg", ".jpg", ".gif", ".webp", ".avif", ".ico",
+		".woff", ".woff2", ".ttf", ".otf", ".wasm", ".mp4", ".webm", ".mp3", ".ogg", ".pdf":
+		return true
+	}
+	return false
+}

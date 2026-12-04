@@ -15,6 +15,7 @@ import (
 
 // desktopRequest is written by the Tauri backend to an inherited anonymous pipe.
 type desktopRequest struct {
+	NoInspector     bool   `json:"noInspector"`
 	Version         int    `json:"version"`
 	Action          string `json:"action"`
 	Server          string `json:"server"`
@@ -81,9 +82,9 @@ func runDesktop(ctx context.Context, input io.Reader, output io.Writer) error {
 				}
 			}
 		}()
-		var provider providers.TunnelProvider = providers.QuickProvider{Binary: request.Cloudflared, Port: request.Port}
+		var provider providers.TunnelProvider = providers.QuickProvider{Binary: request.Cloudflared, Port: request.Port, NoInspector: request.NoInspector}
 		if request.Action != "quick" {
-			provider = providers.SSHProvider{ID: request.Action, Port: request.Port}
+			provider = providers.SSHProvider{ID: request.Action, Port: request.Port, NoInspector: request.NoInspector}
 		}
 		if err := provider.Run(session, checks, func(event providers.Event) { _ = out.Encode(event) }); err != nil {
 			send(desktopEvent{Status: "error", Code: err.Error()})

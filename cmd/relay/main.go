@@ -18,7 +18,7 @@ import (
 	"relay.local/relay/services/agent"
 )
 
-const usage = `Relay 0.3
+const usage = `Relay 0.4
 
 Usage:
   relay share PORT
@@ -28,6 +28,8 @@ Usage:
   relay replay PORT /path
   relay doctor PORT [--json]
   relay mcp
+  relay preview --dir PROJECT [--allow-scripts] [--port PORT]
+  relay static upload|activate|remove|serve (see HOSTING.md)
   relay share PORT --server HTTPS_ORIGIN --name NAME [--ca-file PATH] [--json]
   relay doctor --server HTTPS_ORIGIN [--ca-file PATH] [--json]
   relay token [--json]
@@ -73,6 +75,10 @@ func run(ctx context.Context, args []string) error {
 		return nil
 	case "share", "doctor":
 		return connect(ctx, args, flags, machine)
+	case "preview":
+		return previewCLI(ctx, args[1:])
+	case "static":
+		return staticCLI(ctx, args[1:])
 	case "mcp":
 		if len(args) != 1 {
 			return errors.New("mcp takes no arguments")

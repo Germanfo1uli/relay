@@ -28,3 +28,21 @@ CREATE TABLE IF NOT EXISTS relay_tunnels (
 );
 
 CREATE INDEX IF NOT EXISTS relay_tunnels_account_idx ON relay_tunnels (account_id);
+
+CREATE TABLE IF NOT EXISTS relay_static_versions (
+    account_slug TEXT NOT NULL,
+    site TEXT NOT NULL,
+    version TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (account_slug, site, version)
+);
+
+CREATE TABLE IF NOT EXISTS relay_static_sites (
+    account_slug TEXT NOT NULL,
+    site TEXT NOT NULL,
+    version TEXT NOT NULL,
+    spa BOOLEAN NOT NULL DEFAULT false,
+    PRIMARY KEY (account_slug, site),
+    FOREIGN KEY (account_slug, site, version)
+        REFERENCES relay_static_versions (account_slug, site, version)
+);

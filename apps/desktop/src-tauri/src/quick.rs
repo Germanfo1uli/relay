@@ -23,6 +23,14 @@ struct Traffic {
     response_headers: Option<BTreeMap<String, String>>,
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WebsiteHealth {
+    checked: u16,
+    failed: u16,
+    limited: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Event {
@@ -31,6 +39,7 @@ struct Event {
     code: Option<String>,
     http_status: Option<u16>,
     traffic: Option<Traffic>,
+    health: Option<WebsiteHealth>,
 }
 
 #[derive(Clone, Serialize)]
@@ -47,6 +56,8 @@ pub struct QuickView {
     checks: u64,
     provider: String,
     expires_at: Option<u64>,
+    started_at: u64,
+    health: Option<WebsiteHealth>,
 }
 
 struct QuickRun {
@@ -169,6 +180,8 @@ pub fn start(
                 paused: false,
                 active: true,
                 checks: 0,
+                started_at: crate::model::now(),
+                health: None,
                 provider: provider.into(),
                 expires_at: (provider == "pinggy").then(|| crate::model::now() + 3_600_000),
             },
@@ -232,13 +245,19 @@ fn handle_event(app: &AppHandle, port: u16, event: Event) {
     } else {
         if !matches!(
             event.status.as_str(),
-            "connecting" | "checking" | "published" | "reconnecting" | "offline" | "error"
+            "connecting"
+                | "checking"
+                | "published"
+                | "warning"
+                | "reconnecting"
+                | "offline"
+                | "error"
         ) {
             return;
         }
         if matches!(
             event.status.as_str(),
-            "published" | "offline" | "reconnecting"
+            "published" | "warning" | "offline" | "reconnecting"
         ) {
             run.view.checks += 1;
         }
@@ -247,6 +266,7 @@ fn handle_event(app: &AppHandle, port: u16, event: Event) {
             .public_url
             .filter(|address| valid_link(address, &run.view.provider));
         run.view.http_status = event.http_status;
+        run.view.health = event.health;
         run.view.code = event.code.filter(|code| {
             matches!(
                 code.as_str(),
@@ -257,6 +277,7 @@ fn handle_event(app: &AppHandle, port: u16, event: Event) {
                     | "quickExited"
                     | "localUnavailable"
                     | "publicUnavailable"
+                    | "publicDNS"
                     | "websiteStatus"
                     | "localhostRedirect"
                     | "sshUnavailable"
@@ -264,6 +285,12 @@ fn handle_event(app: &AppHandle, port: u16, event: Event) {
                     | "sshSession"
                     | "addressChanged"
                     | "providerExpired"
+                    | "edgeDNS"
+                    | "edgeTLS"
+                    | "edgeUnavailable"
+                    | "originUnavailable"
+                    | "originTimeout"
+                    | "partialPage"
             )
         });
     }

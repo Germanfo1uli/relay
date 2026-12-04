@@ -1,0 +1,8 @@
+{
+  "name": "relay-hosting-benchmark",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "playwright": "1.58.2"
+  }
+}

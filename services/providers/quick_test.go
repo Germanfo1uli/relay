@@ -28,7 +28,7 @@ func TestPublicRouteRequiresOriginResponse(t *testing.T) {
 		fmt.Fprint(w, "served by origin")
 	}))
 	defer origin.Close()
-	bridge, err := newQuickBridge(ctx, origin.URL, "private-check")
+	bridge, err := newQuickBridge(ctx, origin.URL, "private-check", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,13 +38,24 @@ func TestPublicRouteRequiresOriginResponse(t *testing.T) {
 	var isEdgeError atomic.Bool
 	bridgeClient := probeClient()
 	defer bridgeClient.CloseIdleConnections()
+	wrongHost, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+bridge.listener.Addr().String()+"/", nil)
+	wrongHost.Host = "other.trycloudflare.com"
+	wrongHost.Header.Set("X-Forwarded-Host", "test.trycloudflare.com")
+	wrong, err := bridgeClient.Do(wrongHost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong.Body.Close()
+	if wrong.StatusCode != http.StatusNotFound {
+		t.Fatalf("unassigned Host accepted: %d", wrong.StatusCode)
+	}
 	edge := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isEdgeError.Load() {
 			fmt.Fprint(w, "an unrelated 200 from edge")
 			return
 		}
 		request, _ := http.NewRequestWithContext(r.Context(), r.Method, "http://"+bridge.listener.Addr().String()+r.URL.Path, nil)
-		request.Host = "test.trycloudflare.com"
+		request.Host = bridge.listener.Addr().String()
 		request.Header.Set(proofHeader, r.Header.Get(proofHeader))
 		response, err := bridgeClient.Do(request)
 		if err != nil {
@@ -59,7 +70,7 @@ func TestPublicRouteRequiresOriginResponse(t *testing.T) {
 	defer edge.Close()
 	client := edge.Client()
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	if event := quickCheck(ctx, client, edge.URL, origin.URL, "private-check"); event.Status != "published" || event.HTTPStatus != 200 {
+	if event := checkWebsite(ctx, client, edge.URL, origin.URL, "private-check", false); event.Status != "published" || event.HTTPStatus != 200 {
 		t.Fatalf("unexpected success event %+v", event)
 	}
 	incoming := <-bridge.traffic
@@ -67,12 +78,12 @@ func TestPublicRouteRequiresOriginResponse(t *testing.T) {
 		t.Fatalf("invalid trace %+v", incoming)
 	}
 	broken.Store(true)
-	if event := quickCheck(ctx, client, edge.URL, origin.URL, "private-check"); event.Code != "localhostRedirect" {
+	if event := checkWebsite(ctx, client, edge.URL, origin.URL, "private-check", false); event.Code != "localhostRedirect" {
 		t.Fatalf("expected redirect diagnostic, got %+v", event)
 	}
 	broken.Store(false)
 	isEdgeError.Store(true)
-	if event := quickCheck(ctx, client, edge.URL, origin.URL, "private-check"); event.Status == "published" {
+	if event := checkWebsite(ctx, client, edge.URL, origin.URL, "private-check", false); event.Status == "published" {
 		t.Fatalf("edge page incorrectly indicated publication: %+v", event)
 	}
 }
