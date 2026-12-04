@@ -1,0 +1,41 @@
+[package]
+name = "relay-desktop"
+version = "0.2.0"
+edition = "2024"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "=2.8.0", features = [] }
+
+[dependencies]
+arboard = { version = "=3.6.1", default-features = false }
+rusqlite = { version = "=0.37.0", features = ["bundled"] }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.149"
+tauri = { version = "=2.13.0", features = ["tray-icon", "image-png"] }
+tauri-plugin-notification = "=2.8.1"
+tauri-plugin-opener = "=2.7.3"
+url = "=2.5.8"
+zeroize = "=1.8.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "=0.6.4"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSAlert", "NSButton", "NSControl", "NSResponder", "NSSecureTextField", "NSTextField", "NSView", "NSWindow"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSGeometry", "NSString"] }
+security-framework = "=3.7.0"
+
+[profile.release]
+strip = true
+lto = "thin"
+
+[features]
+qa-capture = ["dep:block2", "dep:objc2-web-kit"]
+
+[target.'cfg(target_os = "macos")'.dependencies.block2]
+version = "=0.6.2"
+optional = true
+
+[target.'cfg(target_os = "macos")'.dependencies.objc2-web-kit]
+version = "=0.3.2"
+features = ["WKWebView", "WKSnapshotConfiguration", "block2"]
+optional = true

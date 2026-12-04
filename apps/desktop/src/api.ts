@@ -1,0 +1,57 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+
+export type Phase = "stopped" | "connecting" | "connected" | "reconnecting" | "stopping" | "error";
+export type Page = "overview" | "tunnels" | "services" | "projects" | "settings";
+export type Language = "en" | "ru";
+export type Theme = "dark" | "light" | "system";
+export type Gateway = { server: string; caFile: string; resolveLoopback: boolean };
+export type Settings = {
+  gateway: Gateway; theme: Theme; language: Language; paletteKey: "k" | "p";
+  keepRunning: boolean; notifications: boolean; discoverOnOpen: boolean;
+};
+export type Status = { phase: Phase; publicUrl: string | null; code: string | null; connectedAt: number | null };
+export type Tunnel = {
+  id: number; server: string; name: string; label: string; port: number;
+  projectId: number | null; hasToken: boolean; status: Status;
+};
+export type TunnelInput = { id: number | null; name: string; label: string; port: number; projectId: number | null };
+export type Project = { id: number; name: string; ports: number[] };
+export type Service = { port: number; process: string; pid: number; framework: string | null; hint: "header" | "heuristic" | null };
+export type Health = { state: "unchecked" | "online" | "offline"; code: string | null; checkedAt: number | null };
+export type Activity = { tunnel: string; phase: Phase; at: number; code: string | null };
+export type Snapshot = { settings: Settings; tunnels: Tunnel[]; projects: Project[]; activity: Activity[]; health: Health; startedAt: number };
+
+export const desktop = isTauri();
+export const emptyGateway: Gateway = { server: "", caFile: "", resolveLoopback: false };
+export const defaultSettings: Settings = {
+  gateway: emptyGateway, theme: "dark", language: "en", paletteKey: "k",
+  keepRunning: true, notifications: true, discoverOnOpen: true,
+};
+export const initialSnapshot: Snapshot = {
+  settings: defaultSettings, tunnels: [], projects: [], activity: [],
+  health: { state: "unchecked", code: null, checkedAt: null }, startedAt: Date.now(),
+};
+export const activePhase = (phase: Phase) => phase === "connecting" || phase === "connected" || phase === "reconnecting" || phase === "stopping";
+
+export const api = {
+  snapshot: () => desktop ? invoke<Snapshot>("snapshot") : Promise.resolve(initialSnapshot),
+  saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
+  check: (gateway: Gateway) => invoke<Health>("check_gateway", { gateway }),
+  saveTunnel: (input: TunnelInput) => invoke<number>("save_tunnel", { input }),
+  promptToken: (id: number) => invoke<boolean>("prompt_token", { id }),
+  start: (id: number) => invoke<void>("start_tunnel", { id, consent: true }),
+  stop: (id: number) => invoke<void>("stop_tunnel", { id }),
+  removeTunnel: (id: number) => invoke<void>("delete_tunnel", { id }),
+  link: (id: number, action: "copy" | "open") => invoke<void>("link_action", { id, action }),
+  discover: () => desktop ? invoke<Service[]>("local_services") : Promise.resolve([]),
+  saveProject: (name: string, id: number | null) => invoke<number>("save_project", { id, name }),
+  removeProject: (id: number) => invoke<void>("delete_project", { id }),
+  membership: (id: number, port: number, add: boolean) => invoke<void>("set_membership", { id, port, add }),
+  clear: () => invoke<void>("clear_local_data", { consent: true }),
+  subscribe: (onChange: () => void) => listen("relay-changed", onChange),
+};
+
+export const openLocal = (port: number) => invoke<void>("open_local", { port });
+export const registerDevice = (name: string) => invoke<boolean>("register_device", { name });
+export const setCompactWindow = (compact: boolean) => invoke<void>("set_layout", { compact });

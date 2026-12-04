@@ -1,0 +1,816 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod discovery;
+mod model;
+mod process;
+#[cfg(feature = "qa-capture")]
+mod qa_capture;
+mod secrets;
+mod storage;
+
+use crate::model::{
+    Activity, AgentEvent, Gateway, Health, Phase, Result, Settings, Snapshot, Status, TunnelInput,
+    TunnelView, now, public_link, safe_code,
+};
+use crate::storage::Store;
+use std::collections::{HashMap, VecDeque};
+use std::io::BufReader;
+use std::process::{Child, ChildStdin};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use tauri::{
+    AppHandle, Emitter, Manager, RunEvent, State, WindowEvent, menu::MenuBuilder,
+    tray::TrayIconBuilder,
+};
+use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_opener::OpenerExt;
+use zeroize::Zeroizing;
+
+const CHANGED: &str = "relay-changed";
+
+struct Running {
+    child: Arc<Mutex<Child>>,
+    pipe: Option<ChildStdin>,
+}
+
+#[derive(Default)]
+struct Run {
+    status: Status,
+    running: Option<Running>,
+}
+
+struct Inner {
+    store: Store,
+    runs: HashMap<i64, Run>,
+    health: Option<(Gateway, Health)>,
+    activity: VecDeque<(String, Activity)>,
+    started_at: u64,
+    quitting: bool,
+}
+
+struct Desktop(Mutex<Inner>);
+
+impl Desktop {
+    fn lock(&self) -> Result<MutexGuard<'_, Inner>> {
+        self.0.lock().map_err(|_| "desktopState")
+    }
+}
+
+impl Inner {
+    fn active(&self, id: i64) -> bool {
+        self.runs.get(&id).is_some_and(|run| run.running.is_some())
+    }
+
+    fn any_active(&self) -> bool {
+        self.runs.values().any(|run| run.running.is_some())
+    }
+
+    fn stop(&mut self, id: i64) {
+        if let Some(run) = self.runs.get_mut(&id)
+            && let Some(proc) = &mut run.running
+        {
+            run.status = Status {
+                phase: Phase::Stopping,
+                ..Status::default()
+            };
+            proc.pipe.take();
+        }
+    }
+
+    fn record(&mut self, server: &str, name: &str, phase: Phase, code: Option<String>) {
+        self.activity.push_front((
+            server.into(),
+            Activity {
+                tunnel: name.into(),
+                phase,
+                at: now(),
+                code,
+            },
+        ));
+        self.activity.truncate(80);
+    }
+}
+
+#[tauri::command]
+fn snapshot(state: State<'_, Desktop>) -> Result<Snapshot> {
+    let inner = state.lock()?;
+    let settings = inner.store.settings()?;
+    let tunnels = inner
+        .store
+        .tunnels(Some(&settings.gateway.server))?
+        .into_iter()
+        .map(|(tunnel, has_token)| {
+            let status = inner
+                .runs
+                .get(&tunnel.id)
+                .map(|run| run.status.clone())
+                .unwrap_or_default();
+            TunnelView {
+                tunnel,
+                has_token,
+                status,
+            }
+        })
+        .collect();
+    let health = inner
+        .health
+        .as_ref()
+        .filter(|(gateway, _)| gateway == &settings.gateway)
+        .map(|(_, health)| health.clone())
+        .unwrap_or(Health {
+            state: "unchecked",
+            ..Health::default()
+        });
+    let activity = inner
+        .activity
+        .iter()
+        .filter(|(server, _)| server == &settings.gateway.server)
+        .map(|(_, activity)| activity.clone())
+        .collect();
+    Ok(Snapshot {
+        settings,
+        tunnels,
+        projects: inner.store.projects()?,
+        activity,
+        health,
+        started_at: inner.started_at,
+    })
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, state: State<'_, Desktop>, settings: Settings) -> Result<()> {
+    let settings = settings.validate()?;
+    let inner = state.lock()?;
+    if settings.gateway != inner.store.settings()?.gateway && inner.any_active() {
+        return Err("stopBeforeChange");
+    }
+    inner.store.save_settings(&settings)?;
+    drop(inner);
+    if let Some(tray) = app.tray_by_id("relay") {
+        let _ = tray.set_menu(Some(
+            tray_menu(&app, settings.language == "ru").map_err(|_| "nativeMenu")?,
+        ));
+    }
+    changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn check_gateway(app: AppHandle, gateway: Gateway) -> Result<Health> {
+    let gateway = gateway.validated()?;
+    let configured = gateway.clone();
+    let code = tauri::async_runtime::spawn_blocking(move || process::doctor(&configured))
+        .await
+        .map_err(|_| "agentProtocol")??;
+    let health = Health {
+        state: if code.is_none() { "online" } else { "offline" },
+        code,
+        checked_at: Some(now()),
+    };
+    app.state::<Desktop>().lock()?.health = Some((gateway, health.clone()));
+    changed(&app);
+    Ok(health)
+}
+
+#[tauri::command]
+fn save_tunnel(app: AppHandle, state: State<'_, Desktop>, input: TunnelInput) -> Result<i64> {
+    let inner = state.lock()?;
+    if input.id.is_some_and(|id| inner.active(id)) {
+        return Err("stopBeforeChange");
+    }
+    let server = inner.store.settings()?.gateway.server;
+    if server.is_empty() {
+        return Err("invalidServer");
+    }
+    let id = inner.store.save_tunnel(&server, input)?;
+    drop(inner);
+    changed(&app);
+    Ok(id)
+}
+
+async fn native_token(
+    app: &AppHandle,
+    language: String,
+    name: String,
+) -> Result<Option<Zeroizing<String>>> {
+    #[cfg(feature = "qa-capture")]
+    {
+        let server = app
+            .state::<Desktop>()
+            .lock()?
+            .store
+            .settings()?
+            .gateway
+            .server;
+        if let Some(token) = qa_capture::fixture_token(&server, &name) {
+            return Ok(Some(token));
+        }
+    }
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    app.run_on_main_thread(move || {
+        let _ = sender.send(secrets::prompt(&language, &name));
+    })
+    .map_err(|_| "nativeDialog")?;
+    tauri::async_runtime::spawn_blocking(move || receiver.recv())
+        .await
+        .map_err(|_| "nativeDialog")?
+        .map_err(|_| "nativeDialog")?
+}
+
+#[tauri::command]
+async fn prompt_token(app: AppHandle, id: i64) -> Result<bool> {
+    let (tunnel, language) = {
+        let state = app.state::<Desktop>();
+        let inner = state.lock()?;
+        if inner.active(id) {
+            return Err("stopBeforeChange");
+        }
+        (inner.store.tunnel(id)?.0, inner.store.settings()?.language)
+    };
+    let Some(token) = native_token(&app, language, tunnel.name.clone()).await? else {
+        return Ok(false);
+    };
+    save_token(&app, Some(id), &tunnel.server, &tunnel.name, &token)?;
+    Ok(true)
+}
+
+#[tauri::command]
+async fn register_device(app: AppHandle, name: String) -> Result<bool> {
+    let name = name.trim().to_owned();
+    if !model::valid_label(&name) {
+        return Err("invalidTunnel");
+    }
+    let settings = app.state::<Desktop>().lock()?.store.settings()?;
+    let gateway = settings.gateway.validated()?;
+    let Some(token) = native_token(&app, settings.language, name.clone()).await? else {
+        return Ok(false);
+    };
+    save_token(&app, None, &gateway.server, &name, &token)?;
+    Ok(true)
+}
+
+fn save_token(
+    app: &AppHandle,
+    id: Option<i64>,
+    server: &str,
+    name: &str,
+    token: &str,
+) -> Result<()> {
+    let state = app.state::<Desktop>();
+    let mut inner = state.lock()?;
+    if inner.store.settings()?.gateway.server != server {
+        return Err("invalidServer");
+    }
+    let account = if let Some(id) = id {
+        let current = inner.store.tunnel(id)?.0;
+        if current.server != server || current.name != name {
+            return Err("missingTunnel");
+        }
+        Some(id)
+    } else {
+        inner
+            .store
+            .tunnels(Some(server))?
+            .into_iter()
+            .find(|(tunnel, _)| tunnel.name == name)
+            .map(|(tunnel, _)| tunnel.id)
+    };
+    if account.is_some_and(|id| inner.active(id)) {
+        return Err("stopBeforeChange");
+    }
+    // Register the scope before writing the secret so that local cleanup can
+    // remove it even if the process quits just after the Keychain call.
+    secrets::validate(token)?;
+    let tracked = inner
+        .store
+        .credentials()?
+        .iter()
+        .any(|(origin, label)| origin == server && label == name);
+    if !tracked {
+        inner.store.save_credential(server, name)?;
+    }
+    if let Err(error) = secrets::save(server, name, token) {
+        if !tracked {
+            let _ = inner.store.forget_credential(server, name);
+        }
+        return Err(error);
+    }
+    drop(inner);
+    changed(app);
+    Ok(())
+}
+
+#[tauri::command]
+fn open_local(app: AppHandle, port: u16) -> Result<()> {
+    if port == 0 {
+        return Err("invalidTunnel");
+    }
+    app.opener()
+        .open_url(format!("http://127.0.0.1:{port}"), None::<&str>)
+        .map_err(|_| "linkUnavailable")
+}
+
+#[tauri::command]
+fn set_layout(window: tauri::WebviewWindow, compact: bool) -> Result<()> {
+    let (width, height) = if compact {
+        (780.0, 520.0)
+    } else {
+        (1160.0, 750.0)
+    };
+    window
+        .set_size(tauri::LogicalSize::new(width, height))
+        .map_err(|_| "desktopState")?;
+    window.center().map_err(|_| "desktopState")
+}
+
+#[tauri::command]
+fn delete_tunnel(app: AppHandle, state: State<'_, Desktop>, id: i64) -> Result<()> {
+    let mut inner = state.lock()?;
+    if inner.active(id) {
+        return Err("stopBeforeChange");
+    }
+    let (tunnel, has_token) = inner.store.tunnel(id)?;
+    if has_token {
+        secrets::remove(&tunnel.server, &tunnel.name)?;
+    }
+    inner.store.delete_tunnel(id)?;
+    inner.runs.remove(&id);
+    inner
+        .activity
+        .retain(|(server, activity)| server != &tunnel.server || activity.tunnel != tunnel.name);
+    drop(inner);
+    changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn start_tunnel(app: AppHandle, id: i64, consent: bool) -> Result<()> {
+    if !consent {
+        return Err("consentRequired");
+    }
+    tauri::async_runtime::spawn_blocking(move || start(&app, id))
+        .await
+        .map_err(|_| "agentSpawn")?
+}
+
+fn start(app: &AppHandle, id: i64) -> Result<()> {
+    let desktop = app.state::<Desktop>();
+    let tunnel = {
+        let inner = desktop.lock()?;
+        if inner.active(id) || inner.quitting {
+            return Err("alreadyRunning");
+        }
+        let (tunnel, has_token) = inner.store.tunnel(id)?;
+        if !has_token {
+            return Err("tokenRequired");
+        }
+        tunnel
+    };
+    let token = secrets::read(&tunnel.server, &tunnel.name)?;
+    let mut inner = desktop.lock()?;
+    if inner.active(id) || inner.quitting {
+        return Err("alreadyRunning");
+    }
+    let current = inner.store.tunnel(id)?.0;
+    let gateway = inner.store.settings()?.gateway.validated()?;
+    if current.server != gateway.server
+        || current.name != tunnel.name
+        || current.server != tunnel.server
+    {
+        return Err("invalidServer");
+    }
+    if inner
+        .runs
+        .values()
+        .filter(|run| run.running.is_some())
+        .count()
+        >= 16
+    {
+        return Err("tooManyTunnels");
+    }
+    let launched = process::share(&gateway, &current, &token)?;
+    drop(token);
+    inner.runs.insert(
+        id,
+        Run {
+            status: Status {
+                phase: Phase::Connecting,
+                ..Status::default()
+            },
+            running: Some(Running {
+                child: launched.child.clone(),
+                pipe: Some(launched.input),
+            }),
+        },
+    );
+    inner.record(&current.server, &current.name, Phase::Connecting, None);
+    drop(inner);
+    changed(app);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(launched.output);
+        while let Some(event) = process::next_event(&mut reader) {
+            agent_event(&app, id, &current.server, &current.name, event);
+        }
+        drop(reader);
+        if let Ok(mut child) = launched.child.lock() {
+            if matches!(child.try_wait(), Ok(None)) {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+        }
+        let desktop = app.state::<Desktop>();
+        if let Ok(mut inner) = desktop.lock() {
+            if let Some(run) = inner.runs.get_mut(&id) {
+                run.running = None;
+                match run.status.phase {
+                    Phase::Stopping => {
+                        run.status = Status::default();
+                        inner.record(&current.server, &current.name, Phase::Stopped, None);
+                    }
+                    Phase::Stopped | Phase::Error => {}
+                    _ => {
+                        let code = Some("agentExited".into());
+                        run.status = Status {
+                            phase: Phase::Error,
+                            code: code.clone(),
+                            ..Status::default()
+                        };
+                        inner.record(&current.server, &current.name, Phase::Error, code);
+                    }
+                }
+            }
+        }
+        changed(&app);
+    });
+    Ok(())
+}
+
+fn agent_event(app: &AppHandle, id: i64, server: &str, name: &str, event: AgentEvent) {
+    let desktop = app.state::<Desktop>();
+    let Ok(mut inner) = desktop.lock() else {
+        return;
+    };
+    let Some(run) = inner.runs.get_mut(&id) else {
+        return;
+    };
+    // A queued event from before the end of the pipe must not reactivate a stopping tunnel.
+    if run.status.phase == Phase::Stopping {
+        return;
+    }
+    let code = safe_code(event.code.as_deref());
+    let phase = match event.status.as_str() {
+        "connecting" => Phase::Connecting,
+        "connected"
+            if event
+                .public_url
+                .as_ref()
+                .is_some_and(|link| public_link(link, name)) =>
+        {
+            Phase::Connected
+        }
+        "reconnecting" => Phase::Reconnecting,
+        "stopped" => Phase::Stopped,
+        "error" => Phase::Error,
+        _ => return,
+    };
+    if phase == run.status.phase && code == run.status.code {
+        return;
+    }
+    let disconnected = phase == Phase::Reconnecting && run.status.phase == Phase::Connected;
+    let connected = phase == Phase::Connected;
+    run.status = Status {
+        phase: phase.clone(),
+        public_url: if connected { event.public_url } else { None },
+        code: code.clone(),
+        connected_at: connected.then(now),
+    };
+    inner.record(server, name, phase, code);
+    let settings = disconnected.then(|| inner.store.settings().ok()).flatten();
+    drop(inner);
+    if let Some(settings) = settings.filter(|settings| settings.notifications) {
+        let russian = settings.language == "ru";
+        let title = if russian {
+            "Туннель отключён"
+        } else {
+            "Tunnel disconnected"
+        };
+        let body = if russian {
+            format!("{name} · Relay переподключается")
+        } else {
+            format!("{name} · Relay is reconnecting")
+        };
+        let _ = app.notification().builder().title(title).body(body).show();
+    }
+    changed(app);
+}
+
+#[tauri::command]
+fn stop_tunnel(app: AppHandle, state: State<'_, Desktop>, id: i64) -> Result<()> {
+    state.lock()?.stop(id);
+    changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn link_action(app: AppHandle, state: State<'_, Desktop>, id: i64, action: String) -> Result<()> {
+    let address = state
+        .lock()?
+        .runs
+        .get(&id)
+        .and_then(|run| run.status.public_url.clone())
+        .ok_or("linkUnavailable")?;
+    match action.as_str() {
+        "copy" => clipboard(&address),
+        "open" => app
+            .opener()
+            .open_url(address, None::<&str>)
+            .map_err(|_| "linkUnavailable"),
+        _ => Err("invalidConfiguration"),
+    }
+}
+
+#[tauri::command]
+async fn local_services() -> Result<Vec<discovery::Service>> {
+    tauri::async_runtime::spawn_blocking(discovery::discover)
+        .await
+        .map_err(|_| "discovery")?
+}
+
+#[tauri::command]
+fn save_project(
+    app: AppHandle,
+    state: State<'_, Desktop>,
+    id: Option<i64>,
+    name: String,
+) -> Result<i64> {
+    let id = state.lock()?.store.save_project(id, &name)?;
+    changed(&app);
+    Ok(id)
+}
+
+#[tauri::command]
+fn delete_project(app: AppHandle, state: State<'_, Desktop>, id: i64) -> Result<()> {
+    state.lock()?.store.delete_project(id)?;
+    changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_membership(
+    app: AppHandle,
+    state: State<'_, Desktop>,
+    id: i64,
+    port: u16,
+    add: bool,
+) -> Result<()> {
+    state.lock()?.store.membership(id, port, add)?;
+    changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn clear_local_data(app: AppHandle, state: State<'_, Desktop>, consent: bool) -> Result<()> {
+    if !consent {
+        return Err("consentRequired");
+    }
+    let mut inner = state.lock()?;
+    if inner.any_active() {
+        return Err("stopBeforeChange");
+    }
+    for (server, name) in inner.store.credentials()? {
+        secrets::remove(&server, &name)?;
+        inner.store.forget_credential(&server, &name)?;
+    }
+    inner.store.clear()?;
+    inner.activity.clear();
+    inner.health = None;
+    inner.runs.clear();
+    drop(inner);
+    changed(&app);
+    Ok(())
+}
+
+fn changed(app: &AppHandle) {
+    let _ = app.emit_to("main", CHANGED, ());
+}
+
+fn clipboard(address: &str) -> Result<()> {
+    arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.set_text(address))
+        .map_err(|_| "clipboard")
+}
+
+fn show(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn tray_menu(app: &AppHandle, russian: bool) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    MenuBuilder::new(app)
+        .text(
+            "show",
+            if russian {
+                "Открыть Relay"
+            } else {
+                "Open Relay"
+            },
+        )
+        .text(
+            "copy",
+            if russian {
+                "Скопировать последнюю ссылку"
+            } else {
+                "Copy latest public link"
+            },
+        )
+        .text(
+            "stop-all",
+            if russian {
+                "Остановить все туннели"
+            } else {
+                "Stop all tunnels"
+            },
+        )
+        .separator()
+        .text(
+            "quit",
+            if russian {
+                "Выйти из Relay"
+            } else {
+                "Quit Relay"
+            },
+        )
+        .build()
+}
+
+fn tray_action(app: &AppHandle, action: &str) {
+    match action {
+        "show" => show(app),
+        "quit" => quit(app),
+        "copy" => {
+            let state = app.state::<Desktop>();
+            let address = state.lock().ok().and_then(|inner| {
+                inner
+                    .runs
+                    .values()
+                    .filter(|run| run.status.phase == Phase::Connected)
+                    .max_by_key(|run| run.status.connected_at)
+                    .and_then(|run| run.status.public_url.clone())
+            });
+            if let Some(address) = address {
+                let _ = clipboard(&address);
+            }
+        }
+        "stop-all" => {
+            let state = app.state::<Desktop>();
+            if let Ok(mut inner) = state.lock() {
+                let ids: Vec<_> = inner.runs.keys().copied().collect();
+                for id in ids {
+                    inner.stop(id);
+                }
+            }
+            changed(app);
+        }
+        _ => {}
+    }
+}
+
+fn quit(app: &AppHandle) {
+    let state = app.state::<Desktop>();
+    let mut children = Vec::new();
+    if let Ok(mut inner) = state.lock() {
+        if inner.quitting {
+            return;
+        }
+        inner.quitting = true;
+        for run in inner.runs.values_mut() {
+            if let Some(running) = &mut run.running {
+                running.pipe.take();
+                children.push(running.child.clone());
+            }
+        }
+        drop(inner);
+    }
+    if children.is_empty() {
+        app.exit(0);
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            children.retain(|child| {
+                child
+                    .lock()
+                    .is_ok_and(|mut child| matches!(child.try_wait(), Ok(None)))
+            });
+            if children.is_empty() || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        for child in children {
+            if let Ok(mut child) = child.lock() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        app.exit(0);
+    });
+}
+
+fn main() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            use std::os::unix::fs::PermissionsExt;
+            let path = match std::env::var_os("RELAY_TEST_PROFILE") {
+                Some(base) if std::path::Path::new(&base).is_absolute() => {
+                    std::path::Path::new(&base).join("relay-desktop-test")
+                }
+                _ => app.path().app_data_dir()?,
+            };
+            std::fs::create_dir_all(&path)?;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+            let store = Store::open(&path.join("relay.sqlite3")).map_err(std::io::Error::other)?;
+            let settings = store.settings().map_err(std::io::Error::other)?;
+            let russian = settings.language == "ru";
+            let compact = settings.gateway.server.is_empty();
+            app.manage(Desktop(Mutex::new(Inner {
+                store,
+                runs: HashMap::new(),
+                activity: VecDeque::new(),
+                health: None,
+                started_at: now(),
+                quitting: false,
+            })));
+            TrayIconBuilder::with_id("relay")
+                .icon_templated(tauri::image::Image::from_bytes(include_bytes!(
+                    "../icons/tray.png"
+                ))?)
+                .tooltip("Relay")
+                .menu(&tray_menu(app.handle(), russian)?)
+                .on_menu_event(|app, event| tray_action(app, event.id().as_ref()))
+                .build(app)?;
+            #[cfg(feature = "qa-capture")]
+            qa_capture::setup(app)?;
+            if let Some(window) = app.get_webview_window("main") {
+                set_layout(window.clone(), compact).map_err(std::io::Error::other)?;
+                window.show()?;
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let state = window.state::<Desktop>();
+                let stay = state
+                    .lock()
+                    .is_ok_and(|inner| inner.store.settings().is_ok_and(|s| s.keep_running));
+                if stay {
+                    let _ = window.hide();
+                } else {
+                    quit(window.app_handle());
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            snapshot,
+            save_settings,
+            check_gateway,
+            save_tunnel,
+            prompt_token,
+            delete_tunnel,
+            start_tunnel,
+            stop_tunnel,
+            link_action,
+            local_services,
+            save_project,
+            delete_project,
+            set_membership,
+            clear_local_data,
+            register_device,
+            open_local,
+            set_layout,
+        ])
+        .build(tauri::generate_context!())
+        .expect("initialize Relay");
+    app.run(|app, event| match event {
+        RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } => show(app),
+        RunEvent::ExitRequested { api, .. } => {
+            let state = app.state::<Desktop>();
+            if state.lock().is_ok_and(|inner| !inner.quitting) {
+                api.prevent_exit();
+                quit(app);
+            }
+        }
+        _ => {}
+    });
+}
