@@ -94,7 +94,7 @@ export function Wizard({ t, lang, settings, services, tunnels, refresh, onBegin,
               <span className="mode-icon"><Icon size={19}/></span><span><strong>{title}</strong><small>{body}</small></span><span className="mode-radio"/>
             </button>)}
         </div>}
-        {step === "gateway" && <><GatewayFields t={t} value={gateway} onChange={setGateway} expanded={local}/>{local && <small className="wizard-help">{t("localLoopbackDesc")}</small>}</>}
+        {step === "gateway" && <GatewayFields t={t} value={gateway} onChange={setGateway} expanded={local}/>}
         {step === "verify" && <>
           <Route lang={lang} phase={verified ? "verified" : busy ? "connecting" : error ? "error" : "stopped"} gateway={gateway.server}/>
           {verified && <div className="wizard-status"><Check size={17}/>{d.verifyOk}</div>}
