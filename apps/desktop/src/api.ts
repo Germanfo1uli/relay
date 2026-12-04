@@ -2,7 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 export type Phase = "stopped" | "connecting" | "connected" | "reconnecting" | "stopping" | "error";
-export type Page = "overview" | "tunnels" | "services" | "projects" | "settings";
+export type Page = "home" | "overview" | "tunnels" | "services" | "projects" | "settings";
 export type Language = "en" | "ru";
 export type Theme = "dark" | "light" | "system";
 export type Gateway = { server: string; caFile: string; resolveLoopback: boolean };
@@ -23,11 +23,11 @@ export type Health = { state: "unchecked" | "online" | "offline"; code: string |
 export type Activity = { tunnel: string; phase: Phase; at: number; code: string | null };
 export type Provider = "cloudflare" | "pinggy" | "localhost-run";
 export type ProviderAvailability = { id: Provider; code?: string };
-export type QuickStatus = "connecting" | "checking" | "published" | "reconnecting" | "offline" | "error" | "stopping" | "stopped";
+export type QuickStatus = "connecting" | "checking" | "published" | "warning" | "reconnecting" | "offline" | "error" | "stopping" | "stopped";
 export type QuickTraffic = { method: string; path: string; status: number; elapsedMs: number; atMs: number; bytes: number; diagnostic: boolean ; requestHeaders?: Record<string, string>; responseHeaders?: Record<string, string> };
 export type QuickTunnel = {
   port: number; status: QuickStatus; publicUrl: string | null; code: string | null;
-  httpStatus: number | null; traffic: QuickTraffic[]; paused: boolean; active: boolean; checks: number; provider: Provider; expiresAt: number | null;
+  httpStatus: number | null; traffic: QuickTraffic[]; paused: boolean; active: boolean; checks: number; provider: Provider; expiresAt: number | null; startedAt: number; health: { checked: number; failed: number; limited: boolean } | null;
 };
 export type Snapshot = { settings: Settings; tunnels: Tunnel[]; projects: Project[]; activity: Activity[]; health: Health; startedAt: number; quick: QuickTunnel[] };
 

@@ -227,8 +227,11 @@ fn quick_scenario(
     folder: &Path,
     port: u16,
 ) -> TestResult<serde_json::Value> {
-    wait(window, "document.querySelector('.quick-provider')")?;
+    wait(window, "document.querySelector('.hosting-intro')")?;
     eval(window, include_str!("../../tests/native-scenario.js"))?;
+    shot(window, folder, "00-hosting-home")?;
+    eval(window, "q.click('Local Sites');")?;
+    wait(window, "document.querySelector('.quick-provider')")?;
     wait(
         window,
         &format!(
@@ -371,7 +374,7 @@ fn scenario(
     eval(window, "q.click('Add');")?;
     wait(window, &format!("q.has('127.0.0.1:{}')", b.port))?;
     shot(window, folder, "06-projects")?;
-    eval(window, "q.click('Local Services');")?;
+    eval(window, "q.click('Local Sites');")?;
     wait(window, "q.has('Loopback only')")?;
     eval(
         window,

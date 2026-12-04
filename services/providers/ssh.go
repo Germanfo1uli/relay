@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,8 +19,9 @@ import (
 )
 
 type SSHProvider struct {
-	ID   string
-	Port int
+	ID          string
+	Port        int
+	NoInspector bool
 }
 
 type sshEndpoint struct {
@@ -120,8 +120,8 @@ func (p SSHProvider) Run(ctx context.Context, checks <-chan struct{}, emit func(
 	if !ok || p.Port < 1 || p.Port > 65535 {
 		return errors.New("invalidConfiguration")
 	}
-	local := "http://127.0.0.1:" + strconv.Itoa(p.Port)
-	if !originResponds(ctx, local) {
+	local := localSite(ctx, p.Port)
+	if local == "" {
 		return errors.New("localUnavailable")
 	}
 	emit(Event{Status: "connecting"})
@@ -148,11 +148,12 @@ func (p SSHProvider) Run(ctx context.Context, checks <-chan struct{}, emit func(
 		session, cancel = context.WithTimeout(ctx, e.lifetime)
 	}
 	defer cancel()
-	bridge, err := newQuickBridge(session, local, secret)
+	bridge, err := newQuickBridge(session, local, secret, false)
 	if err != nil {
 		return errors.New("quickStart")
 	}
 	defer bridge.close()
+	bridge.capture.Store(!p.NoInspector)
 	address := bridge.listener.Addr().String()
 	args := []string{"-F", "/dev/null", "-T", "-p", e.port,
 		"-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + known, "-o", "GlobalKnownHostsFile=/dev/null",

@@ -138,10 +138,15 @@ func (a *Agent) serve(ctx context.Context, report func(Event)) (time.Duration, b
 
 	local := &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(a.config.LocalPort))}
 	transport := relayhttp.Transport()
-	transport.DisableKeepAlives = true
+	transport.MaxIdleConnsPerHost = protocol.StreamsPerTunnel
+	transport.IdleConnTimeout = 30 * time.Second
 	transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
 		dialer := net.Dialer{Timeout: 3 * time.Second}
-		return dialer.DialContext(ctx, "tcp4", local.Host)
+		connection, err := dialer.DialContext(ctx, "tcp4", local.Host)
+		if err == nil || ctx.Err() != nil {
+			return connection, err
+		}
+		return dialer.DialContext(ctx, "tcp6", net.JoinHostPort("::1", strconv.Itoa(a.config.LocalPort)))
 	}
 	defer transport.CloseIdleConnections()
 

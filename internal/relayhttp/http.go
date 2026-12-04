@@ -108,7 +108,7 @@ func Proxy(transport http.RoundTripper, rewrite func(*httputil.ProxyRequest)) *h
 			}
 		},
 		// Flush finite streaming responses without accumulating a full body.
-		FlushInterval: -1,
+		FlushInterval: 100 * time.Millisecond,
 	}
 }
 

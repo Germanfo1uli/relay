@@ -1,10 +1,10 @@
 import type { Language } from "./api";
 
 const en = {
-  workspace: "Workspace", localWorkspace: "Local workspace", overview: "Overview", tunnels: "Tunnels",
-  services: "Local Services", projects: "Projects", settings: "Settings", commands: "Find a command",
+  workspace: "Workspace", localWorkspace: "Local workspace", home: "Home", overview: "Overview", tunnels: "Published Sites",
+  services: "Local Sites", projects: "Projects", settings: "Settings", commands: "Find a command",
   demo: "Demo Mode", exitDemo: "Exit demo", demoNotice: "Sample workspace. No tunnels are published.",
-  version: "Relay 0.3.1", gateway: "Gateway", online: "Online", offline: "Offline", unchecked: "Not checked",
+  version: "Relay 0.4.0", gateway: "Gateway", online: "Online", offline: "Offline", unchecked: "Not checked",
   connected: "Connected", connecting: "Connecting", reconnecting: "Reconnecting", stopping: "Stopping",
   stopped: "Stopped", error: "Error", newTunnel: "New tunnel", newProject: "New project", refresh: "Refresh",
   activeTunnels: "Active tunnels", detectedServices: "Detected services", sessionUptime: "Session uptime",
@@ -76,10 +76,10 @@ const en = {
 export type Key = keyof typeof en;
 
 const ru: Record<Key, string> = {
-  workspace: "Рабочая область", localWorkspace: "Локальное пространство", overview: "Обзор", tunnels: "Туннели",
-  services: "Локальные сервисы", projects: "Проекты", settings: "Настройки", commands: "Найти команду",
+  workspace: "Рабочая область", localWorkspace: "Локальное пространство", home: "Главная", overview: "Обзор", tunnels: "Опубликованные сайты",
+  services: "Локальные сайты", projects: "Проекты", settings: "Настройки", commands: "Найти команду",
   demo: "Демо-режим", exitDemo: "Выйти из демо", demoNotice: "Пример рабочей области. Туннели не опубликованы.",
-  version: "Relay 0.3.1", gateway: "Шлюз", online: "Доступен", offline: "Недоступен", unchecked: "Не проверен",
+  version: "Relay 0.4.0", gateway: "Шлюз", online: "Доступен", offline: "Недоступен", unchecked: "Не проверен",
   connected: "Подключён", connecting: "Подключение", reconnecting: "Переподключение", stopping: "Остановка",
   stopped: "Остановлен", error: "Ошибка", newTunnel: "Новый туннель", newProject: "Новый проект", refresh: "Обновить",
   activeTunnels: "Активные туннели", detectedServices: "Найденные сервисы", sessionUptime: "Время работы",

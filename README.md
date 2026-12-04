@@ -1,5 +1,7 @@
 # Relay
 
+**Relay 0.4**. Инструкция по Live Hosting, Optimized Preview и локальному Permanent Hosting находится в [HOSTING.md](HOSTING.md).
+
 Relay публикует явно выбранный HTTP-сервис с loopback. В Relay Desktop 0.3 начните с **Локальные сервисы → Опубликовать**. Быстрая публикация использует Cloudflare Quick Tunnel и выдаёт временную ссылку после проверки ответа вашего сайта.
 
 Свой Gateway использует Go Agent и исходящее WSS-соединение. PostgreSQL Control Plane можно развернуть в режиме пилота по приглашениям. Общедоступный Relay Cloud пока не развёрнут. [Установка и первый туннель](DESKTOP.md) · [Развёртывание](DEPLOYMENT.md)

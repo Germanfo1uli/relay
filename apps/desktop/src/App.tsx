@@ -3,7 +3,7 @@ import type { FormEvent, MouseEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { create } from "zustand";
 import {
-  ArrowUpRight, CircleHelp, Copy, FlaskConical, FolderClosed, Globe2, KeyRound,
+  ArrowUpRight, CircleHelp, Copy, FlaskConical, FolderClosed, Globe2, House, KeyRound,
   Link2, PencilLine, Play, QrCode, RadioTower, Search, Settings2, Square, Terminal, Trash2,
 } from "lucide-react";
 import { activePhase, api, desktop, initialSnapshot, openLocal, setCompactWindow } from "./api";
@@ -22,8 +22,9 @@ import { newTour, QuickCoach, QuickProviderInfo, QuickPublications, providerLabe
 import type { QuickActions, Tour } from "./quick-ui";
 
 const pages = [
-  { page: "tunnels", icon: Link2 },
+  { page: "home", icon: House },
   { page: "services", icon: Terminal },
+  { page: "tunnels", icon: Link2 },
   { page: "projects", icon: FolderClosed },
 ] as const;
 
@@ -43,7 +44,7 @@ const useWorkspace = create<{
   resizeSidebar: (sidebar: number) => void; resizeInspector: (inspector: number) => void;
   go: (page: Page) => void; setDemo: (demo: boolean) => void; demoPrefs: (theme: Theme, language: Language) => void;
 }>((set) => ({
-  page: "services", demo: false, sidebar: 202, inspector: 304, demoTheme: null, demoLanguage: null,
+  page: "home", demo: false, sidebar: 202, inspector: 304, demoTheme: null, demoLanguage: null,
   resizeSidebar: (sidebar) => set({ sidebar }), resizeInspector: (inspector) => set({ inspector }),
   go: (page) => set({ page }), setDemo: (demo) => set({ demo, page: "tunnels" }),
   demoPrefs: (demoTheme, demoLanguage) => set({ demoTheme, demoLanguage }),
@@ -61,8 +62,6 @@ export function App() {
   const [providerChoice, setProviderChoice] = useState<Provider | null>(null);
   const providerCheck = useQuery({ queryKey: ["quick-preflight"], queryFn: api.quickPreflight,
     enabled: dialog?.kind === "quick-publish" && !dialog.managed, staleTime: 30_000, retry: false });
-  const recommended = providerCheck.data?.find((provider) => !provider.code)?.id;
-  const provider = providerChoice ?? recommended ?? "cloudflare";
   const [menu, setMenu] = useState<Menu | null>(null);
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState("");
@@ -94,6 +93,14 @@ export function App() {
   const displayed = demo || !setupSession;
   const quickMode = desktop && !demo && (serviceProvider === "quick" || !configured);
   const selected = page === "tunnels" ? data.tunnels.find((tunnel) => tunnel.id === selectedId) : undefined;
+  const proven = new Set(real.quick.filter((run) => run.status === "published" &&
+    run.health && run.health.checked > 0 && run.health.failed === 0).map((run) => run.provider));
+  const unsuccessful = new Set(real.quick.filter((run) => run.status === "error" ||
+    (run.health?.failed ?? 0) > 0).map((run) => run.provider));
+  const reachable = providerCheck.data?.filter((item) => !item.code) ?? [];
+  const recommended = reachable.find(({ id }) => proven.has(id))?.id ??
+    reachable.find(({ id }) => !unsuccessful.has(id))?.id;
+  const provider = providerChoice ?? recommended ?? "cloudflare";
   const scanEnabled = real.settings.discoverOnOpen || manualScan;
   const discovery = useQuery({
     queryKey: ["local-services"], queryFn: api.discover, enabled: desktop && !demo && !!snapshot.data && scanEnabled,
@@ -221,6 +228,7 @@ export function App() {
     open({ kind: "quick-publish", port });
   }
   const quickActions: QuickActions = {
+    onRetry: (port) => publishQuick(port),
     onLink: (port, action) => {
       void perform(async () => {
         await api.quickLink(port, action);
@@ -344,6 +352,25 @@ export function App() {
           : <>
             {demo && <div className="demo-banner"><FlaskConical size={15}/><span>{t("demoNotice")}</span></div>}
             {failure && !dialog && page !== "settings" && <Banner>{failure}</Banner>}
+            {page === "home" && <>
+              <header className="hosting-intro">
+                <h1>{lang === "ru" ? "Публикация сайтов" : "Website hosting"}</h1>
+                <p>{lang === "ru" ? "Выберите локальный сайт, чтобы получить публичную HTTPS-ссылку." : "Choose a local site to get a public HTTPS link."}</p>
+                <div className="quick-actions">
+                  <Button onClick={() => route("services")}>{t("services")}</Button>
+                  {quickMode && <Button tone="ghost" onClick={() => { updateTour(newTour); route("services"); }}>
+                    {lang === "ru" ? "Пройти обучение" : "Start walkthrough"}
+                  </Button>}
+                </div>
+                <dl className="hosting-modes">
+                  <div><dt>Live Hosting</dt><dd>{lang === "ru" ? "Компьютер и локальный сайт должны оставаться включёнными." : "Your computer and local site must stay on."}</dd></div>
+                  <div><dt>Optimized Preview</dt><dd>{lang === "ru" ? "Сборка и запуск через команду relay preview." : "Build and run with the relay preview command."}</dd></div>
+                  <div><dt>Permanent Hosting</dt><dd>{lang === "ru" ? "Серверная часть доступна локально. Облачный режим ещё не развёрнут." : "The server is available locally. Cloud hosting awaits deployment."}</dd></div>
+                </dl>
+              </header>
+              {!demo && <QuickPublications lang={lang} t={t} tunnels={data.quick} actions={quickActions} tour={tour}/>}
+              {(demo || data.tunnels.length > 0) && <div className="quick-actions"><Button tone="ghost" onClick={() => route("tunnels")}>{t("tunnels")}</Button></div>}
+            </>}
             {page === "overview" && <GatewayPage t={t} lang={lang} demo={demo} data={data} busy={pending} onCheck={() => checkGateway(data.settings.gateway)}/>}
             {page === "tunnels" && <>
               {(data.tunnels.length > 0 || data.quick.length === 0) && <TunnelsPage t={t} lang={lang} demo={demo} rows={data.tunnels} projects={data.projects}
@@ -454,7 +481,7 @@ export function App() {
         }).catch((error: unknown) => setFailure(quickMessage(String(error), port, lang) || describe(error, lang)))
           .finally(() => setPending(false));
       }}>
-        <p>{dialog.managed ? t("publicWarning") : q.warning}</p>
+        <p>{dialog.managed ? t("publicWarning") : q.consentWarning}</p>
         {!dialog.managed && <>
           <Field label={q.providerLabel} hint={providerTerms(provider, lang)}>
             <select value={provider} onChange={(event) => setProviderChoice(event.target.value as Provider)}>

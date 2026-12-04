@@ -11,12 +11,12 @@ export function quickText(lang: Language) {
     managedTitle: "Публикация через свой Gateway",
     note: "Relay проверит, какой провайдер доступен, прежде чем попросить подтверждение.",
     providerLabel: "Провайдер", recommended: "рекомендуется", unavailable: "проверка не прошла",
-    preflight: "Проверяем доступность провайдеров…", noProvider: "Проверка соединений не подтвердила доступность. Попробуйте другую сеть или выберите провайдера вручную.",
+    retryProvider: "Выбрать провайдера", preflight: "Проверяем доступность провайдеров…", noProvider: "Проверка соединений не подтвердила доступность. Попробуйте другую сеть или выберите провайдера вручную.",
     requestHeaders: "Заголовки запроса", responseHeaders: "Заголовки ответа",
     share: "Поделиться ссылкой", expiresSoon: "Ссылка скоро истечёт", minutes: "мин.",
-    warning: "Любой, у кого есть ссылка, сможет открыть этот сайт через выбранного провайдера. Публикуйте только то, чем готовы поделиться.",
+    consentWarning: "Любой, у кого есть ссылка, сможет открыть этот сайт через выбранного провайдера. Публикуйте только то, чем готовы поделиться.",
     port: "Порт локального сайта", link: "Публичная ссылка", verify: "Проверить сайт", stop: "Остановить",
-    checking: "Проверяем HTTPS", published: "Опубликован", connecting: "Подключаем провайдера", reconnecting: "Переподключение",
+    checking: "Проверяем загрузку", published: "Опубликован", warning: "Опубликован с предупреждениями", limited: "Проверка по HTML. API и браузерные сценарии проверяются отдельно.", connecting: "Подключаем провайдера", reconnecting: "Переподключение",
     offline: "Сайт недоступен", error: "Ошибка публикации", stopping: "Останавливаем", stopped: "Остановлен",
     unpublished: "Сайт ответил по HTTPS с ошибкой", external: "Проверка из независимой сети не выполнена",
     verified: "Сайт ответил через публичный HTTPS", active: "Быстрые публикации", inspector: "Запросы к сайту",
@@ -37,12 +37,12 @@ export function quickText(lang: Language) {
     managedTitle: "Publish through your Gateway",
     note: "Relay checks which providers are reachable before asking for confirmation.",
     providerLabel: "Provider", recommended: "recommended", unavailable: "check failed",
-    preflight: "Checking provider connections…", noProvider: "The connection checks did not confirm availability. Try another network or select a provider manually.",
+    retryProvider: "Choose provider", preflight: "Checking provider connections…", noProvider: "The connection checks did not confirm availability. Try another network or select a provider manually.",
     requestHeaders: "Request headers", responseHeaders: "Response headers",
     share: "Share link", expiresSoon: "Link expires soon", minutes: "min",
-    warning: "Anyone with the link can open this site through the selected provider. Publish only what you intend to share.",
+    consentWarning: "Anyone with the link can open this site through the selected provider. Publish only what you intend to share.",
     port: "Local website port", link: "Public link", verify: "Check website", stop: "Stop publishing",
-    checking: "Checking HTTPS", published: "Published", connecting: "Connecting to provider", reconnecting: "Reconnecting",
+    checking: "Checking website", published: "Published", warning: "Published with warnings", limited: "HTML-based check. API calls and browser behavior need a separate check.", connecting: "Connecting to provider", reconnecting: "Reconnecting",
     offline: "Website unavailable", error: "Publishing failed", stopping: "Stopping", stopped: "Stopped",
     unpublished: "The website answered over HTTPS with an error", external: "Independent network check unavailable",
     verified: "The site responded through its public HTTPS link", active: "Quick publications", inspector: "Website requests",
@@ -79,6 +79,11 @@ export function providerTerms(provider: Provider, lang: Language) {
 export function quickMessage(code: string | null, port: number, lang: Language) {
   const local = lang === "ru";
   switch (code) {
+    case "partialPage": return local ? "Часть ресурсов не загрузилась или вернулась с неверным типом данных. Откройте ссылку и проверьте запросы в браузере." : "Some resources failed to load or returned the wrong content type. Open the link and check the browser requests.";
+    case "edgeDNS": return local ? "DNS не смог найти узлы Cloudflare." : "DNS could not find the Cloudflare edge.";
+    case "edgeTLS": return local ? "Cloudflare Edge не подтвердил TLS-соединение." : "The TLS connection to Cloudflare Edge failed.";
+    case "originUnavailable": return local ? "Туннель доступен. Локальный сайт перестал отвечать." : "The tunnel responded. The local website did not.";
+    case "originTimeout": return local ? "Локальный сайт слишком долго отвечает." : "The local website took too long to respond.";
     case "sshUnavailable": return local ? "Провайдер не отвечает. Проверьте сеть или выберите другой сервис." : "The provider did not respond. Check your connection or choose a different service.";
     case "sshHostKey": return local ? "Не удалось подтвердить ключ провайдера. Выберите другой сервис." : "The provider key could not be verified. Choose a different service.";
     case "sshSession": return local ? "Провайдер не создал туннель. Попробуйте другой сервис." : "The provider did not create the tunnel. Try another service.";
@@ -91,11 +96,14 @@ export function quickMessage(code: string | null, port: number, lang: Language) 
     case "quickVersion": return local
       ? "Не удалось запустить встроенный cloudflared. Установите Relay из актуального DMG."
       : "The bundled cloudflared could not run. Reinstall Relay from the current DMG.";
+    case "publicDNS": return local ? "Публичный адрес ещё не разрешается в DNS. Повторите проверку позже." : "The public hostname does not resolve yet. Try again shortly.";
     case "quickProviderUnavailable":
-    case "publicUnavailable":
+    case "publicUnavailable": return local
+      ? "Публичный адрес не доставил проверочный запрос. Попробуйте ещё раз или выберите другого провайдера."
+      : "The public route did not deliver the check. Try again or choose another provider.";
     case "edgeUnavailable": return local
-      ? "Cloudflare не смог доставить запрос к сайту. Проверьте интернет и исходящее соединение Cloudflare на порту 7844."
-      : "Cloudflare could not reach the site. Check your internet connection and outbound Cloudflare access on port 7844.";
+      ? "Cloudflare Edge не ответил. Проверьте исходящее соединение Cloudflare на порту 7844."
+      : "Cloudflare Edge did not respond. Check outbound Cloudflare access on port 7844.";
     case "quickExited": return local
       ? "Процесс Cloudflare завершился. Опубликуйте сайт заново, чтобы получить новую ссылку."
       : "Cloudflare stopped. Publish the site again to get a new link.";
@@ -148,8 +156,8 @@ export function QuickCoach({ lang, tour, services, tunnels, onChange }: {
   const q = quickText(lang);
   const target = tunnels.find((tunnel) => tunnel.port === tour.port);
   const messages = [q.intro, q.find, q.publish, q.copy, q.check, q.inspect, q.finishNote];
-  const allowed = [true, services.length > 0, target?.status === "published", tour.copied,
-    tour.checkedFrom !== null && (target?.checks ?? 0) > tour.checkedFrom && target?.status === "published",
+  const allowed = [true, services.length > 0, Boolean(target?.publicUrl), tour.copied,
+    tour.checkedFrom !== null && (target?.checks ?? 0) > tour.checkedFrom && Boolean(target?.publicUrl),
     target?.traffic.some((row) => !row.diagnostic), target?.status === "stopped"][tour.step];
   return <section className="quick-coach" aria-label={q.tour}>
     <CircleHelp size={18}/><div>
@@ -168,6 +176,7 @@ export function QuickCoach({ lang, tour, services, tunnels, onChange }: {
 }
 
 export type QuickActions = {
+  onRetry: (port: number) => void;
   onLink: (port: number, action: "copy" | "open") => void;
   onCheck: (port: number) => void;
   onStop: (port: number) => void;
@@ -203,10 +212,10 @@ function QuickCard({ lang, t, tunnel, actions, highlight }: {
     ? quickMessage("sshUnavailable", port, lang) : quickMessage(code, port, lang);
   const [clock, setClock] = useState(Date.now);
   useEffect(() => {
-    if (!tunnel.active || !tunnel.expiresAt) return;
-    const timer = window.setInterval(() => setClock(Date.now()), 15000);
+    if (!tunnel.active) return;
+    const timer = window.setInterval(() => setClock(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [tunnel.active, tunnel.expiresAt]);
+  }, [tunnel.active]);
   const remaining = tunnel.active && tunnel.expiresAt ? Math.max(0, Math.ceil((tunnel.expiresAt - clock) / 60000)) : null;
   const badge = status === "published" ? "online"
     : status === "error" || status === "offline" ? "offline"
@@ -224,9 +233,12 @@ function QuickCard({ lang, t, tunnel, actions, highlight }: {
       }}/>}
       <IconButton icon={QrCode} label={t("qr")} onClick={() => actions.onQR(publicUrl)}/>
     </div>}
+    {(status === "connecting" || status === "checking") && <small>{Math.max(0, Math.floor((clock - tunnel.startedAt) / 1000))} s</small>}
     {remaining !== null && <small>{remaining} {q.minutes}{remaining <= 5 && ` · ${q.expiresSoon}`}</small>}
     {problem && <Banner tone={status === "reconnecting" ? "warn" : "error"}>{problem}</Banner>}
-    {httpStatus && <p className="quick-evidence">{code ? q.unpublished : q.verified} · HTTP {httpStatus}. {q.external}.</p>}
+    {status === "error" && !tunnel.active && <div className="quick-actions"><Button tone="ghost" onClick={() => actions.onRetry(port)}>{q.retryProvider}</Button></div>}
+    {httpStatus && <p className="quick-evidence">{publicUrl ? q.verified : q.unpublished} · HTTP {httpStatus}. {q.external}.</p>}
+    {publicUrl && <p className="quick-evidence">{tunnel.health && `${tunnel.health.checked - tunnel.health.failed}/${tunnel.health.checked} · `}{q.limited}</p>}
     {tunnel.active && <div className="quick-actions">
       <Button icon={RefreshCw} className={highlight === 4 ? "quick-focus" : ""} disabled={status === "connecting" || status === "checking" || status === "stopping"} onClick={() => actions.onCheck(port)}>{q.verify}</Button>
       <Button icon={Square} className={highlight === 6 ? "quick-focus" : ""} tone="ghost" disabled={status === "stopping"} onClick={() => actions.onStop(port)}>{q.stop}</Button>

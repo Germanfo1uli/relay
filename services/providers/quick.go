@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -29,8 +31,9 @@ const proofHeader = "X-Relay-Route-Proof"
 var quickPattern = regexp.MustCompile(`https://[a-z0-9][a-z0-9-]{0,62}\.trycloudflare\.com(?:\s|$)`)
 
 type QuickProvider struct {
-	Binary string
-	Port   int
+	Binary      string
+	Port        int
+	NoInspector bool
 }
 
 func (p QuickProvider) Version(ctx context.Context) error {
@@ -61,20 +64,20 @@ func (p QuickProvider) Run(ctx context.Context, checks <-chan struct{}, emit fun
 	if p.Port < 1 || p.Port > 65535 {
 		return errors.New("invalidTunnel")
 	}
-	port := strconv.Itoa(p.Port)
-	local := "http://127.0.0.1:" + port
-	if !originResponds(ctx, local) {
+	local := localSite(ctx, p.Port)
+	if local == "" {
 		return errors.New("localUnavailable")
 	}
 	secret, _, err := protocol.NewToken()
 	if err != nil {
 		return errors.New("quickStart")
 	}
-	bridge, err := newQuickBridge(ctx, local, secret)
+	bridge, err := newQuickBridge(ctx, local, secret, true)
 	if err != nil {
 		return errors.New("quickStart")
 	}
 	defer bridge.close()
+	bridge.capture.Store(!p.NoInspector)
 
 	dir, err := os.MkdirTemp("", "relay-quick-")
 	if err != nil {
@@ -89,7 +92,7 @@ func (p QuickProvider) Run(ctx context.Context, checks <-chan struct{}, emit fun
 	processCtx, cancelProcess := context.WithCancel(ctx)
 	defer cancelProcess()
 	cmd := exec.CommandContext(processCtx, p.Binary, "tunnel", "--config", config, "--no-autoupdate",
-		"--protocol", "auto", "--metrics", "127.0.0.1:0", "--grace-period", "1s",
+		"--protocol", "auto", "--retries", "2", "--metrics", "127.0.0.1:0", "--grace-period", "1s",
 		"--url", "http://"+bridge.listener.Addr().String())
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "TMPDIR=" + dir}
@@ -97,7 +100,15 @@ func (p QuickProvider) Run(ctx context.Context, checks <-chan struct{}, emit fun
 	cmd.WaitDelay = 2 * time.Second
 
 	addresses := make(chan string, 1)
-	log := &providerOutput{ctx: ctx, addresses: addresses}
+	var fault atomic.Pointer[string]
+	log := &providerOutput{ctx: ctx, addresses: addresses, observe: func(line string) {
+		if strings.Contains(strings.ToLower(line), "registered tunnel connection") {
+			fault.Store(nil)
+		}
+		if code := cloudflareFailure(line); code != "" {
+			fault.Store(&code)
+		}
+	}}
 	cmd.Stdout, cmd.Stderr = log, log
 	emit(Event{Status: "connecting"})
 	if err := cmd.Start(); err != nil {
@@ -113,23 +124,33 @@ func (p QuickProvider) Run(ctx context.Context, checks <-chan struct{}, emit fun
 		<-exited
 	}()
 
-	startup := time.NewTimer(45 * time.Second)
+	failure := func() error {
+		if code := fault.Load(); code != nil {
+			return errors.New(*code)
+		}
+		return errors.New("quickProviderUnavailable")
+	}
+	startup := time.NewTimer(22 * time.Second)
 	defer startup.Stop()
 	var address string
 	select {
 	case address = <-addresses:
 	case <-exited:
-		return errors.New("quickProviderUnavailable")
+		return failure()
 	case <-ctx.Done():
 		return nil
 	case <-startup.C:
-		return errors.New("quickProviderUnavailable")
+		return failure()
 	}
 	parsed, _ := url.Parse(address)
 	bridge.host.Store(parsed.Hostname())
 	emit(Event{Status: "checking"})
 	startup.Stop()
-	return monitorQuick(ctx, checks, emit, bridge, address, local, secret, exited, nil)
+	err = monitorQuick(ctx, checks, emit, bridge, address, local, secret, exited, nil)
+	if err != nil && (err.Error() == "quickExited" || err.Error() == "publicUnavailable") && fault.Load() != nil {
+		return failure()
+	}
+	return err
 }
 
 func monitorQuick(ctx context.Context, checks <-chan struct{}, emit func(Event), bridge *quickBridge, address, local, secret string, exited <-chan struct{}, updates <-chan string) error {
@@ -140,6 +161,7 @@ func monitorQuick(ctx context.Context, checks <-chan struct{}, emit func(Event),
 	started := time.Now()
 	everReached := false
 	var last Event
+	var lastFull time.Time
 	for {
 		manual := false
 		select {
@@ -156,6 +178,7 @@ func monitorQuick(ctx context.Context, checks <-chan struct{}, emit func(Event),
 			bridge.host.Store(parsed.Hostname())
 			emit(Event{Status: "checking", Code: "addressChanged"})
 			started, everReached, last = time.Now(), false, Event{}
+			lastFull = time.Time{}
 		case incoming := <-bridge.traffic:
 			emit(Event{Status: "traffic", Traffic: &incoming})
 			continue
@@ -165,17 +188,36 @@ func monitorQuick(ctx context.Context, checks <-chan struct{}, emit func(Event),
 		case <-retry.C:
 		}
 
-		event := quickCheck(ctx, client, address, local, secret)
-		validated := event.Status == "published" || event.Code == "websiteStatus" || event.Code == "localhostRedirect"
+		full := manual || lastFull.IsZero() || time.Since(lastFull) >= time.Minute || last.PublicURL == ""
+		call, cancel := context.WithTimeout(ctx, 14*time.Second)
+		event := checkWebsite(call, client, address, local, secret, full)
+		cancel()
+		if event.Status == "published" && full {
+			lastFull = time.Now()
+		}
+		if event.Status == "published" && !full {
+			if !event.Health.Limited {
+				event.Health, event.Code = last.Health, last.Code
+			}
+		}
+		if event.Status == "published" {
+			if event.Health.Failed > 0 {
+				event.Code = "partialPage"
+			}
+			if event.Code == "partialPage" || event.Health.Limited {
+				event.Status = "warning"
+			}
+		}
+		validated := event.Status == "published" || event.Status == "warning" || event.Code == "websiteStatus" || event.Code == "localhostRedirect"
 		everReached = everReached || validated
-		if !everReached && time.Since(started) > 60*time.Second {
+		if !everReached && time.Since(started) > 32*time.Second {
 			return errors.New(event.Code)
 		}
-		if !manual && !validated && time.Since(started) < 20*time.Second {
+		if !manual && !validated && time.Since(started) < 8*time.Second {
 			retry.Reset(time.Second)
 			continue
 		}
-		if event.Status == "published" {
+		if event.Status == "published" || event.Status == "warning" {
 			event.PublicURL = address
 		}
 		// Emit after every completed check so the UI can leave its checking state.
@@ -183,30 +225,47 @@ func monitorQuick(ctx context.Context, checks <-chan struct{}, emit func(Event),
 			emit(event)
 		}
 		last = event
-		retry.Reset(12 * time.Second)
+		delay := 12 * time.Second
+		if !everReached {
+			delay = 2 * time.Second
+		}
+		retry.Reset(delay)
 	}
 }
 
-func quickCheck(ctx context.Context, client *http.Client, address, local, secret string) Event {
-	request, _ := http.NewRequestWithContext(ctx, http.MethodGet, address+"/", nil)
-	request.Header.Set(proofHeader, secret)
-	request.Header.Set("Cache-Control", "no-cache")
-	response, err := client.Do(request)
+func checkWebsite(ctx context.Context, client *http.Client, address, local, secret string, full bool) Event {
+	response, err := healthRequest(ctx, client, address+"/", secret)
 	if err == nil {
 		defer response.Body.Close()
 		if response.Header.Get(proofHeader) == secret {
-			_, _ = io.CopyN(io.Discard, response.Body, 4096)
+			if response.Header.Get(originFaultHeader) != "" {
+				return Event{Status: "offline", Code: response.Header.Get(originFaultHeader), HTTPStatus: response.StatusCode}
+			}
 			if response.StatusCode >= 300 && response.StatusCode < 400 && loopsBack(response.Header.Get("Location")) {
 				return Event{Status: "offline", Code: "localhostRedirect", HTTPStatus: response.StatusCode}
 			}
 			if response.StatusCode >= 200 && response.StatusCode < 400 {
-				return Event{Status: "published", HTTPStatus: response.StatusCode}
+				event := Event{Status: "published", HTTPStatus: response.StatusCode}
+				if response.StatusCode >= 300 {
+					event.Health.Limited = true
+				} else if full {
+					event.Health = inspectWebsite(ctx, client, response, secret)
+				} else {
+					_, _ = io.CopyN(io.Discard, response.Body, 4096)
+				}
+				return event
 			}
 			return Event{Status: "offline", Code: "websiteStatus", HTTPStatus: response.StatusCode}
 		}
 	}
-	if !originResponds(ctx, local) {
+	localCheck, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if !errors.Is(ctx.Err(), context.Canceled) && !originResponds(localCheck, local) {
 		return Event{Status: "offline", Code: "localUnavailable"}
+	}
+	var lookup *net.DNSError
+	if errors.As(err, &lookup) {
+		return Event{Status: "reconnecting", Code: "publicDNS"}
 	}
 	return Event{Status: "reconnecting", Code: "publicUnavailable"}
 }
@@ -220,6 +279,31 @@ func loopsBack(location string) bool {
 	address, err := netip.ParseAddr(name)
 	return name == "localhost" || strings.HasSuffix(name, ".localhost") ||
 		(err == nil && (address.IsLoopback() || address.IsUnspecified()))
+}
+
+func localSite(ctx context.Context, port int) string {
+	for _, host := range []string{"127.0.0.1", "::1"} {
+		target := "http://" + net.JoinHostPort(host, strconv.Itoa(port))
+		if originResponds(ctx, target) {
+			return target
+		}
+	}
+	return ""
+}
+
+func cloudflareFailure(line string) string {
+	line = strings.ToLower(line)
+	switch {
+	case strings.Contains(line, "registered tunnel connection"):
+		return ""
+	case strings.Contains(line, "tls handshake"):
+		return "edgeTLS"
+	case strings.Contains(line, "lookup") && (strings.Contains(line, "argotunnel") || strings.Contains(line, "trycloudflare")):
+		return "edgeDNS"
+	case strings.Contains(line, "failed to dial to edge") || strings.Contains(line, "failed to serve tunnel") || strings.Contains(line, "unable to establish connection with cloudflare edge"):
+		return "edgeUnavailable"
+	}
+	return ""
 }
 
 func originResponds(ctx context.Context, origin string) bool {
@@ -238,8 +322,27 @@ func originResponds(ctx context.Context, origin string) bool {
 }
 
 func probeClient() *http.Client {
+	transport := relayhttp.Transport()
+	transport.DisableCompression = false
+	transport.ForceAttemptHTTP2 = true
+	dialer := &net.Dialer{Timeout: 4 * time.Second}
+	pubDialer := &net.Dialer{Timeout: 4 * time.Second, Resolver: &net.Resolver{PreferGo: true}}
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dialer.DialContext(ctx, network, address)
+		var lookup *net.DNSError
+		if errors.As(err, &lookup) && lookup.IsNotFound {
+			host, _, splitErr := net.SplitHostPort(address)
+			if splitErr == nil && strings.HasSuffix(host, ".trycloudflare.com") {
+				// macOS can cache a negative result while a just-issued name
+				// is already available via the configured resolver. TLS still
+				// verifies the original public hostname.
+				return pubDialer.DialContext(ctx, network, address)
+			}
+		}
+		return conn, err
+	}
 	return &http.Client{
-		Transport:     relayhttp.Transport(),
+		Transport:     transport,
 		Timeout:       4 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -254,6 +357,7 @@ type providerOutput struct {
 	pattern   *regexp.Regexp
 	accepts   func(string) bool
 	rotating  bool
+	observe   func(string)
 }
 
 func (out *providerOutput) Write(data []byte) (int, error) {
@@ -263,7 +367,7 @@ func (out *providerOutput) Write(data []byte) (int, error) {
 		pattern = quickPattern
 	}
 	const maxLine = 8192
-	for len(data) != 0 && !out.found {
+	for len(data) != 0 && (!out.found || out.observe != nil) {
 		end := slices.Index(data, byte('\n'))
 		size := len(data)
 		if end >= 0 {
@@ -284,6 +388,12 @@ func (out *providerOutput) Write(data []byte) (int, error) {
 		out.pending = out.pending[:0]
 		out.discard = false
 		_, token, _ := bufio.ScanLines(line, true)
+		if out.observe != nil {
+			out.observe(string(token))
+		}
+		if out.found {
+			continue
+		}
 		address := strings.TrimSpace(string(pattern.Find(token)))
 		if address == "" {
 			continue
