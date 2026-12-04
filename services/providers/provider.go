@@ -16,13 +16,15 @@ type Event struct {
 }
 
 type Traffic struct {
-	Method     string `json:"method"`
-	Path       string `json:"path"`
-	Status     int    `json:"status"`
-	ElapsedMS  int64  `json:"elapsedMs"`
-	AtMS       int64  `json:"atMs"`
-	Bytes      int64  `json:"bytes"`
-	Diagnostic bool   `json:"diagnostic"`
+	Method          string            `json:"method"`
+	Path            string            `json:"path"`
+	Status          int               `json:"status"`
+	ElapsedMS       int64             `json:"elapsedMs"`
+	AtMS            int64             `json:"atMs"`
+	Bytes           int64             `json:"bytes"`
+	RequestHeaders  map[string]string `json:"requestHeaders,omitempty"`
+	ResponseHeaders map[string]string `json:"responseHeaders,omitempty"`
+	Diagnostic      bool              `json:"diagnostic"`
 }
 
 type TunnelProvider interface {

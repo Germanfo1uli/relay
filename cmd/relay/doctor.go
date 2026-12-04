@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"relay.local/relay/services/providers"
 )
 
 type checkResult struct {
@@ -22,16 +24,18 @@ type checkResult struct {
 
 func quickDoctor(ctx context.Context, port int, compact bool) error {
 	report := struct {
-		Provider      string          `json:"provider"`
-		Local         checkResult     `json:"local"`
-		CloudflareAPI checkResult     `json:"cloudflareApi"`
-		EdgeDNS       checkResult     `json:"edgeDns"`
-		EdgeTLS       checkResult     `json:"edgeTls"`
-		Publication   json.RawMessage `json:"publication,omitempty"`
+		Provider      string                   `json:"provider"`
+		Local         checkResult              `json:"local"`
+		CloudflareAPI checkResult              `json:"cloudflareApi"`
+		EdgeDNS       checkResult              `json:"edgeDns"`
+		EdgeTLS       checkResult              `json:"edgeTls"`
+		Providers     []providers.Availability `json:"providers"`
+		Publication   json.RawMessage          `json:"publication,omitempty"`
 	}{Provider: "Cloudflare Quick Tunnel"}
-	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	var checks sync.WaitGroup
+	checks.Go(func() { report.Providers = providers.Preflight(ctx) })
 	checks.Go(func() {
 		report.CloudflareAPI = checkHTTP(ctx, "https://api.trycloudflare.com/tunnel")
 		if report.CloudflareAPI.State != "reachable" {

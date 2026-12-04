@@ -129,10 +129,10 @@ func (p QuickProvider) Run(ctx context.Context, checks <-chan struct{}, emit fun
 	bridge.host.Store(parsed.Hostname())
 	emit(Event{Status: "checking"})
 	startup.Stop()
-	return monitorQuick(ctx, checks, emit, bridge, address, local, secret, exited)
+	return monitorQuick(ctx, checks, emit, bridge, address, local, secret, exited, nil)
 }
 
-func monitorQuick(ctx context.Context, checks <-chan struct{}, emit func(Event), bridge *quickBridge, address, local, secret string, exited <-chan struct{}) error {
+func monitorQuick(ctx context.Context, checks <-chan struct{}, emit func(Event), bridge *quickBridge, address, local, secret string, exited <-chan struct{}, updates <-chan string) error {
 	client := probeClient()
 	defer client.CloseIdleConnections()
 	retry := time.NewTimer(0)
@@ -147,6 +147,15 @@ func monitorQuick(ctx context.Context, checks <-chan struct{}, emit func(Event),
 			return nil
 		case <-exited:
 			return errors.New("quickExited")
+		case rotated := <-updates:
+			if rotated == address {
+				continue
+			}
+			address = rotated
+			parsed, _ := url.Parse(address)
+			bridge.host.Store(parsed.Hostname())
+			emit(Event{Status: "checking", Code: "addressChanged"})
+			started, everReached, last = time.Now(), false, Event{}
 		case incoming := <-bridge.traffic:
 			emit(Event{Status: "traffic", Traffic: &incoming})
 			continue
@@ -242,10 +251,17 @@ type providerOutput struct {
 	pending   []byte
 	discard   bool
 	found     bool
+	pattern   *regexp.Regexp
+	accepts   func(string) bool
+	rotating  bool
 }
 
 func (out *providerOutput) Write(data []byte) (int, error) {
 	written := len(data)
+	pattern := out.pattern
+	if pattern == nil {
+		pattern = quickPattern
+	}
 	const maxLine = 8192
 	for len(data) != 0 && !out.found {
 		end := slices.Index(data, byte('\n'))
@@ -268,18 +284,19 @@ func (out *providerOutput) Write(data []byte) (int, error) {
 		out.pending = out.pending[:0]
 		out.discard = false
 		_, token, _ := bufio.ScanLines(line, true)
-		address := strings.TrimSpace(string(quickPattern.Find(token)))
+		address := strings.TrimSpace(string(pattern.Find(token)))
 		if address == "" {
 			continue
 		}
 		host, found := strings.CutPrefix(address, "https://")
 		label, valid := strings.CutSuffix(host, ".trycloudflare.com")
-		if found && valid && protocol.IsLabel(label) {
+		if found && (out.accepts != nil && out.accepts(host) || out.accepts == nil && valid && protocol.IsLabel(label)) {
 			select {
 			case out.addresses <- address:
 			case <-out.ctx.Done():
+			default:
 			}
-			out.found = true
+			out.found = !out.rotating
 		}
 	}
 	return written, nil

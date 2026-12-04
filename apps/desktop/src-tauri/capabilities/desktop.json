@@ -24,6 +24,7 @@
     "allow-open-local",
     "allow-set-layout",
     "allow-quick-start",
+    "allow-quick-preflight",
     "allow-quick-stop",
     "allow-quick-check",
     "allow-quick-link",

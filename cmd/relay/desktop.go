@@ -60,7 +60,9 @@ func runDesktop(ctx context.Context, input io.Reader, output io.Writer) error {
 		} else {
 			send(desktopEvent{Status: "managed", Managed: &reply})
 		}
-	case "quick":
+	case "preflight":
+		return out.Encode(providers.Preflight(ctx))
+	case "quick", "pinggy", "localhost-run":
 		session, cancel := context.WithCancel(ctx)
 		defer cancel()
 		checks := make(chan struct{}, 1)
@@ -79,7 +81,10 @@ func runDesktop(ctx context.Context, input io.Reader, output io.Writer) error {
 				}
 			}
 		}()
-		provider := providers.QuickProvider{Binary: request.Cloudflared, Port: request.Port}
+		var provider providers.TunnelProvider = providers.QuickProvider{Binary: request.Cloudflared, Port: request.Port}
+		if request.Action != "quick" {
+			provider = providers.SSHProvider{ID: request.Action, Port: request.Port}
+		}
 		if err := provider.Run(session, checks, func(event providers.Event) { _ = out.Encode(event) }); err != nil {
 			send(desktopEvent{Status: "error", Code: err.Error()})
 		}

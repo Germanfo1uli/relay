@@ -254,7 +254,21 @@ fn quick_scenario(
         window,
         "document.querySelector('dialog[open] [name=quick-port]')",
     )?;
+    wait(
+        window,
+        "document.querySelector('dialog[open] button[type=submit]:not(:disabled)')",
+    )?;
+    if std::env::var("RELAY_QA_QUICK_PROVIDER").as_deref() == Ok("localhost-run") {
+        eval(
+            window,
+            "q.set(document.querySelector('dialog[open] select'), 'localhost-run');",
+        )?;
+    }
     shot(window, folder, "02-publish-consent")?;
+    wait(
+        window,
+        "document.querySelector('dialog[open] button[type=submit]:not(:disabled)')",
+    )?;
     eval(
         window,
         "document.querySelector('dialog[open] button[type=submit]').click();",

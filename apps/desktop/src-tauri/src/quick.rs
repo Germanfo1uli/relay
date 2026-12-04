@@ -19,6 +19,8 @@ struct Traffic {
     at_ms: u64,
     bytes: i64,
     diagnostic: bool,
+    request_headers: Option<BTreeMap<String, String>>,
+    response_headers: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Deserialize)]
@@ -43,6 +45,8 @@ pub struct QuickView {
     paused: bool,
     active: bool,
     checks: u64,
+    provider: String,
+    expires_at: Option<u64>,
 }
 
 struct QuickRun {
@@ -65,6 +69,7 @@ impl QuickState {
         self.runs.values().map(|run| serde_json::json!({
             "port": run.view.port, "status": run.view.status, "publicUrl": run.view.public_url,
             "code": run.view.code, "httpStatus": run.view.http_status,
+            "provider": run.view.provider, "expiresAt": run.view.expires_at,
         })).collect()
     }
 
@@ -109,11 +114,18 @@ pub fn quick_start(
     state: State<'_, Desktop>,
     port: u16,
     consent: bool,
+    provider: String,
 ) -> Result<()> {
-    start(&app, &state, port, consent)
+    start(&app, &state, port, consent, &provider)
 }
 
-pub fn start(app: &AppHandle, state: &Desktop, port: u16, consent: bool) -> Result<()> {
+pub fn start(
+    app: &AppHandle,
+    state: &Desktop,
+    port: u16,
+    consent: bool,
+    provider: &str,
+) -> Result<()> {
     if !consent {
         return Err("consentRequired");
     }
@@ -128,7 +140,7 @@ pub fn start(app: &AppHandle, state: &Desktop, port: u16, consent: bool) -> Resu
     if runs.values().filter(|run| run.running.is_some()).count() >= 4 {
         return Err("tooManyTunnels");
     }
-    let launched = process::quick(port)?;
+    let launched = process::quick(port, provider)?;
     inner
         .quick
         .runs
@@ -150,6 +162,8 @@ pub fn start(app: &AppHandle, state: &Desktop, port: u16, consent: bool) -> Resu
                 paused: false,
                 active: true,
                 checks: 0,
+                provider: provider.into(),
+                expires_at: (provider == "pinggy").then(|| crate::model::now() + 3_600_000),
             },
             last_traffic_update: Instant::now(),
         },
@@ -222,7 +236,9 @@ fn handle_event(app: &AppHandle, port: u16, event: Event) {
             run.view.checks += 1;
         }
         run.view.status = event.status;
-        run.view.public_url = event.public_url.filter(|address| valid_link(address));
+        run.view.public_url = event
+            .public_url
+            .filter(|address| valid_link(address, &run.view.provider));
         run.view.http_status = event.http_status;
         run.view.code = event.code.filter(|code| {
             matches!(
@@ -236,6 +252,11 @@ fn handle_event(app: &AppHandle, port: u16, event: Event) {
                     | "publicUnavailable"
                     | "websiteStatus"
                     | "localhostRedirect"
+                    | "sshUnavailable"
+                    | "sshHostKey"
+                    | "sshSession"
+                    | "addressChanged"
+                    | "providerExpired"
             )
         });
     }
@@ -243,7 +264,17 @@ fn handle_event(app: &AppHandle, port: u16, event: Event) {
     changed(app);
 }
 
-fn valid_link(address: &str) -> bool {
+fn valid_link(address: &str, provider: &str) -> bool {
+    let suffixes: &[&str] = match provider {
+        "cloudflare" => &[".trycloudflare.com"],
+        "pinggy" => &[
+            ".run.pinggy-free.link",
+            ".free.pinggy.online",
+            ".a.pinggy.io",
+        ],
+        "localhost-run" => &[".app.lhr.life", ".lhr.life", ".lhr.rocks"],
+        _ => return false,
+    };
     Url::parse(address).is_ok_and(|url| {
         url.scheme() == "https"
             && url.username().is_empty()
@@ -252,10 +283,12 @@ fn valid_link(address: &str) -> bool {
             && url.path() == "/"
             && url.query().is_none()
             && url.fragment().is_none()
-            && url
-                .domain()
-                .and_then(|host| host.strip_suffix(".trycloudflare.com"))
-                .is_some_and(crate::model::valid_label)
+            && url.domain().is_some_and(|host| {
+                suffixes.iter().any(|suffix| {
+                    host.strip_suffix(suffix)
+                        .is_some_and(crate::model::valid_label)
+                })
+            })
     })
 }
 
@@ -338,4 +371,11 @@ pub fn quick_recording(
     drop(inner);
     changed(&app);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn quick_preflight() -> Result<serde_json::Value> {
+    tauri::async_runtime::spawn_blocking(process::preflight)
+        .await
+        .map_err(|_| "agentProtocol")?
 }

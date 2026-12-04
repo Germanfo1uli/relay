@@ -98,3 +98,15 @@ func TestCloudflaredOutputAcceptsOnlyProviderAddress(t *testing.T) {
 		t.Fatal("incorrect redirect classification")
 	}
 }
+
+func TestSSHProviderAcceptsOnlyProviderHostsAndMasksHeaders(t *testing.T) {
+	endpoint := sshEndpoints["localhost-run"]
+	if !endpoint.accepts("aa123.app.lhr.life") || endpoint.accepts("admin.localhost.run") || endpoint.accepts("a.app.lhr.life.evil.test") {
+		t.Fatal("wrong public domain validation")
+	}
+	headers := http.Header{"Authorization": {"Bearer sensitive"}, "Cookie": {"secret"}, "Content-Type": {"text/plain"}, "X-Secret": {"other"}}
+	public := visibleHeaders(headers)
+	if public["Authorization"] != "[redacted]" || public["Cookie"] != "[redacted]" || public["X-Secret"] != "" || public["Content-Type"] != "text/plain" {
+		t.Fatalf("unexpected inspected headers: %+v", public)
+	}
+}

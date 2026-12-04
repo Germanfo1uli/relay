@@ -1,18 +1,22 @@
-import { useState } from "react";
-import { ArrowUpRight, CircleHelp, Cloud, Copy, QrCode, RefreshCw, Square } from "lucide-react";
-import type { Language, QuickTunnel, Service } from "./api";
+import { useEffect, useState } from "react";
+import { ArrowUpRight, CircleHelp, Cloud, Copy, QrCode, RefreshCw, Share2, Square } from "lucide-react";
+import type { Language, Provider, QuickTunnel, Service } from "./api";
 import type { T } from "./i18n";
 import { Badge, Banner, Button, IconButton } from "./ui";
 
 export function quickText(lang: Language) {
   return lang === "ru" ? {
-    title: "Быстрая публикация", selfHosted: "Свой Gateway", provider: "Cloudflare Quick Tunnel",
+    title: "Быстрая публикация", selfHosted: "Свой Gateway", provider: "Cloudflare · localhost.run · Pinggy",
     managedConnect: "Войти по приглашению", managedConnected: "Повторно войти по приглашению",
     managedTitle: "Публикация через свой Gateway",
-    note: "Временная ссылка без аккаунта. До 200 одновременных запросов у провайдера, без SSE и гарантий доступности.",
-    warning: "Любой, у кого есть ссылка, сможет открыть этот сайт через Cloudflare. Публикуйте только то, чем готовы поделиться.",
+    note: "Relay проверит, какой провайдер доступен, прежде чем попросить подтверждение.",
+    providerLabel: "Провайдер", recommended: "рекомендуется", unavailable: "проверка не прошла",
+    preflight: "Проверяем доступность провайдеров…", noProvider: "Проверка соединений не подтвердила доступность. Попробуйте другую сеть или выберите провайдера вручную.",
+    requestHeaders: "Заголовки запроса", responseHeaders: "Заголовки ответа",
+    share: "Поделиться ссылкой", expiresSoon: "Ссылка скоро истечёт", minutes: "мин.",
+    warning: "Любой, у кого есть ссылка, сможет открыть этот сайт через выбранного провайдера. Публикуйте только то, чем готовы поделиться.",
     port: "Порт локального сайта", link: "Публичная ссылка", verify: "Проверить сайт", stop: "Остановить",
-    checking: "Проверяем HTTPS", published: "Опубликован", connecting: "Подключаем Cloudflare", reconnecting: "Переподключение",
+    checking: "Проверяем HTTPS", published: "Опубликован", connecting: "Подключаем провайдера", reconnecting: "Переподключение",
     offline: "Сайт недоступен", error: "Ошибка публикации", stopping: "Останавливаем", stopped: "Остановлен",
     unpublished: "Сайт ответил по HTTPS с ошибкой", external: "Проверка из независимой сети не выполнена",
     verified: "Сайт ответил через публичный HTTPS", active: "Быстрые публикации", inspector: "Запросы к сайту",
@@ -28,13 +32,17 @@ export function quickText(lang: Language) {
     inspect: "В запросах видны метод, путь, статус и время ответа локального приложения.",
     finishNote: "Остановите публикацию, чтобы закрыть доступ. Пока ссылка нужна, оставьте Mac и сайт включёнными.",
   } : {
-    title: "Quick Publish", selfHosted: "Your Gateway", provider: "Cloudflare Quick Tunnel",
+    title: "Quick Publish", selfHosted: "Your Gateway", provider: "Cloudflare · localhost.run · Pinggy",
     managedConnect: "Sign in with invitation", managedConnected: "Renew invitation sign-in",
     managedTitle: "Publish through your Gateway",
-    note: "Temporary links with no account. Provider limit of 200 in-flight requests, with no SSE or uptime guarantee.",
-    warning: "Anyone with the link can open this site through Cloudflare. Publish only what you intend to share.",
+    note: "Relay checks which providers are reachable before asking for confirmation.",
+    providerLabel: "Provider", recommended: "recommended", unavailable: "check failed",
+    preflight: "Checking provider connections…", noProvider: "The connection checks did not confirm availability. Try another network or select a provider manually.",
+    requestHeaders: "Request headers", responseHeaders: "Response headers",
+    share: "Share link", expiresSoon: "Link expires soon", minutes: "min",
+    warning: "Anyone with the link can open this site through the selected provider. Publish only what you intend to share.",
     port: "Local website port", link: "Public link", verify: "Check website", stop: "Stop publishing",
-    checking: "Checking HTTPS", published: "Published", connecting: "Connecting to Cloudflare", reconnecting: "Reconnecting",
+    checking: "Checking HTTPS", published: "Published", connecting: "Connecting to provider", reconnecting: "Reconnecting",
     offline: "Website unavailable", error: "Publishing failed", stopping: "Stopping", stopped: "Stopped",
     unpublished: "The website answered over HTTPS with an error", external: "Independent network check unavailable",
     verified: "The site responded through its public HTTPS link", active: "Quick publications", inspector: "Website requests",
@@ -52,9 +60,30 @@ export function quickText(lang: Language) {
   };
 }
 
+export function providerLabel(provider: Provider) {
+  return { cloudflare: "Cloudflare", pinggy: "Pinggy", "localhost-run": "localhost.run" }[provider];
+}
+
+export function providerTerms(provider: Provider, lang: Language) {
+  return lang === "ru" ? {
+    cloudflare: "Временный адрес, без гарантии доступности и без SSE.",
+    pinggy: "До 60 минут. При первом открытии браузер покажет страницу Pinggy.",
+    "localhost-run": "Временный адрес может измениться. Бесплатный тариф использует общий канал.",
+  }[provider] : {
+    cloudflare: "Temporary address, no uptime guarantee or SSE.",
+    pinggy: "Up to 60 minutes. A first-time browser visitor sees the Pinggy screen.",
+    "localhost-run": "The temporary address may rotate. The free tier shares bandwidth.",
+  }[provider];
+}
+
 export function quickMessage(code: string | null, port: number, lang: Language) {
   const local = lang === "ru";
   switch (code) {
+    case "sshUnavailable": return local ? "Провайдер не отвечает. Проверьте сеть или выберите другой сервис." : "The provider did not respond. Check your connection or choose a different service.";
+    case "sshHostKey": return local ? "Не удалось подтвердить ключ провайдера. Выберите другой сервис." : "The provider key could not be verified. Choose a different service.";
+    case "sshSession": return local ? "Провайдер не создал туннель. Попробуйте другой сервис." : "The provider did not create the tunnel. Try another service.";
+    case "addressChanged": return local ? "Адрес изменился. Relay проверяет новую ссылку." : "The address changed. Relay is checking the new link.";
+    case "providerExpired": return local ? "Время публикации истекло. При необходимости опубликуйте сайт снова." : "The publication expired. Publish again if you still need a link.";
     case "localUnavailable": return local
       ? `Сайт не отвечает. Запустите его на порту ${port}.` : `The site did not respond. Start it on port ${port}.`;
     case "quickMissing":
@@ -169,20 +198,32 @@ function QuickCard({ lang, t, tunnel, actions, highlight }: {
 }) {
   const q = quickText(lang);
   const { port, status, code, httpStatus, publicUrl } = tunnel;
-  const problem = quickMessage(code, port, lang);
+  const problem = tunnel.provider !== "cloudflare" && code === "publicUnavailable"
+    ? quickMessage("sshUnavailable", port, lang) : quickMessage(code, port, lang);
+  const [clock, setClock] = useState(Date.now);
+  useEffect(() => {
+    if (!tunnel.active || !tunnel.expiresAt) return;
+    const timer = window.setInterval(() => setClock(Date.now()), 15000);
+    return () => window.clearInterval(timer);
+  }, [tunnel.active, tunnel.expiresAt]);
+  const remaining = tunnel.active && tunnel.expiresAt ? Math.max(0, Math.ceil((tunnel.expiresAt - clock) / 60000)) : null;
   const badge = status === "published" ? "online"
     : status === "error" || status === "offline" ? "offline"
     : status === "stopped" ? "stopped" : "connecting";
   return <article className="quick-publication">
     <header>
-      <strong>localhost:{port}</strong><span role="status"><Badge state={badge}>{q[status]}</Badge></span>
+      <strong>localhost:{port} · {providerLabel(tunnel.provider)}</strong><span role="status"><Badge state={badge}>{q[status]}</Badge></span>
     </header>
     {publicUrl && <div className={`quick-link-row ${highlight === 3 ? "quick-focus" : ""}`}>
       <code title={publicUrl}>{publicUrl}</code>
       <IconButton icon={Copy} label={t("copy")} onClick={() => actions.onLink(port, "copy")}/>
       <IconButton icon={ArrowUpRight} label={t("open")} onClick={() => actions.onLink(port, "open")}/>
+      {typeof navigator.share === "function" && <IconButton icon={Share2} label={q.share} onClick={() => {
+        void navigator.share({ url: publicUrl }).catch(() => undefined);
+      }}/>}
       <IconButton icon={QrCode} label={t("qr")} onClick={() => actions.onQR(publicUrl)}/>
     </div>}
+    {remaining !== null && <small>{remaining} {q.minutes}{remaining <= 5 && ` · ${q.expiresSoon}`}</small>}
     {problem && <Banner tone={status === "reconnecting" ? "warn" : "error"}>{problem}</Banner>}
     {httpStatus && <p className="quick-evidence">{code ? q.unpublished : q.verified} · HTTP {httpStatus}. {q.external}.</p>}
     {tunnel.active && <div className="quick-actions">
@@ -213,7 +254,17 @@ function TrafficList({ lang, tunnel, actions, guided }: {
         <span>{request.status}</span><small>{request.elapsedMs} ms</small>
         <small>{request.bytes >= 0 ? `${request.bytes} B` : "—"}</small>
         <time dateTime={new Date(request.atMs).toISOString()}>{new Date(request.atMs).toLocaleTimeString(lang)}</time>
-        {request.diagnostic && <small>{q.diagnostic}</small>}</li>,
+        {request.diagnostic && <small>{q.diagnostic}</small>}
+        {request.requestHeaders && <TrafficHeaders title={q.requestHeaders} headers={request.requestHeaders}/>}
+        {request.responseHeaders && <TrafficHeaders title={q.responseHeaders} headers={request.responseHeaders}/>}
+      </li>,
     )}</ul> : <p>{term ? "—" : q.noTraffic}</p>}
+  </details>;
+}
+
+function TrafficHeaders({ title, headers }: { title: string; headers: Record<string, string> }) {
+  return <details className="traffic-headers">
+    <summary>{title}</summary>
+    <dl>{Object.entries(headers).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
   </details>;
 }

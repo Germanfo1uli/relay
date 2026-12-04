@@ -66,12 +66,12 @@ func newQuickBridge(ctx context.Context, local, secret string) (*quickBridge, er
 		if trace.proof {
 			response.Header.Set(proofHeader, secret)
 		}
-		bridge.record(response.Request, response.StatusCode, response.ContentLength)
+		bridge.record(response.Request, response.StatusCode, response.ContentLength, response.Header)
 		return nil
 	}
 	onError := proxy.ErrorHandler
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-		bridge.record(r, http.StatusBadGateway, -1)
+		bridge.record(r, http.StatusBadGateway, -1, nil)
 		onError(w, r, err)
 	}
 
@@ -119,15 +119,33 @@ func (bridge *quickBridge) close() {
 	_ = bridge.server.Close()
 }
 
-func (bridge *quickBridge) record(r *http.Request, status int, length int64) {
+func (bridge *quickBridge) record(r *http.Request, status int, length int64, headers http.Header) {
 	trace := r.Context().Value(traceKey{}).(quickTrace)
 	event := Traffic{
 		Method: r.Method, Path: trace.path, Status: status,
 		ElapsedMS: time.Since(trace.started).Milliseconds(), AtMS: trace.started.UnixMilli(),
 		Bytes: length, Diagnostic: trace.proof,
+		RequestHeaders: visibleHeaders(r.Header), ResponseHeaders: visibleHeaders(headers),
 	}
 	select {
 	case bridge.traffic <- event:
 	default:
 	}
+}
+
+// The inspector retains bounded protocol metadata. Free-form headers, cookie
+// values, credentials and URLs are excluded, including from the native pipe.
+func visibleHeaders(headers http.Header) map[string]string {
+	result := make(map[string]string)
+	for _, key := range []string{"Accept", "Content-Type", "Content-Length", "Content-Encoding", "Transfer-Encoding", "Upgrade"} {
+		if value := headers.Get(key); value != "" {
+			result[key] = strings.ToValidUTF8(value[:min(len(value), 128)], "�")
+		}
+	}
+	for _, key := range []string{"Authorization", "Proxy-Authorization", "Cookie", "Set-Cookie"} {
+		if headers.Get(key) != "" {
+			result[key] = "[redacted]"
+		}
+	}
+	return result
 }

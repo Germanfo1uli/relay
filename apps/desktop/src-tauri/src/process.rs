@@ -91,12 +91,20 @@ pub fn share(gateway: &Gateway, tunnel: &Tunnel, token: &str) -> Result<Launched
     })
 }
 
-pub fn quick(port: u16) -> Result<Launched> {
-    let cloudflared = binary("cloudflared", "quickMissing")?;
-    let cloudflared = cloudflared.to_str().ok_or("quickMissing")?;
+pub fn quick(port: u16, provider: &str) -> Result<Launched> {
+    let binary_path;
+    let (action, cloudflared) = match provider {
+        "cloudflare" => {
+            binary_path = binary("cloudflared", "quickMissing")?;
+            ("quick", binary_path.to_str().ok_or("quickMissing")?)
+        }
+        "pinggy" => ("pinggy", ""),
+        "localhost-run" => ("localhost-run", ""),
+        _ => return Err("invalidConfiguration"),
+    };
     launch(&Handshake {
         version: 1,
-        action: "quick",
+        action,
         server: "",
         ca_file: "",
         resolve_loopback: false,
@@ -104,6 +112,20 @@ pub fn quick(port: u16) -> Result<Launched> {
         token: "",
         port,
         cloudflared,
+    })
+}
+
+pub fn preflight() -> Result<serde_json::Value> {
+    single_frame(&Handshake {
+        version: 1,
+        action: "preflight",
+        server: "",
+        ca_file: "",
+        resolve_loopback: false,
+        name: "",
+        token: "",
+        port: 0,
+        cloudflared: "",
     })
 }
 

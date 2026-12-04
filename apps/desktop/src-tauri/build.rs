@@ -17,6 +17,7 @@ const COMMANDS: &[&str] = &[
     "open_local",
     "set_layout",
     "quick_start",
+    "quick_preflight",
     "quick_stop",
     "quick_check",
     "quick_link",
