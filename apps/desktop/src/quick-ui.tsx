@@ -82,6 +82,7 @@ export function quickMessage(code: string | null, port: number, lang: Language) 
     case "sshUnavailable": return local ? "Провайдер не отвечает. Проверьте сеть или выберите другой сервис." : "The provider did not respond. Check your connection or choose a different service.";
     case "sshHostKey": return local ? "Не удалось подтвердить ключ провайдера. Выберите другой сервис." : "The provider key could not be verified. Choose a different service.";
     case "sshSession": return local ? "Провайдер не создал туннель. Попробуйте другой сервис." : "The provider did not create the tunnel. Try another service.";
+    case "providerBusy": return local ? "У этого провайдера уже работает публикация. Остановите её или выберите другой сервис." : "This provider already has an active publication. Stop it or choose another service.";
     case "addressChanged": return local ? "Адрес изменился. Relay проверяет новую ссылку." : "The address changed. Relay is checking the new link.";
     case "providerExpired": return local ? "Время публикации истекло. При необходимости опубликуйте сайт снова." : "The publication expired. Publish again if you still need a link.";
     case "localUnavailable": return local
