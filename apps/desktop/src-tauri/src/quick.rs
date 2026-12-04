@@ -1,0 +1,341 @@
+use crate::{Desktop, Running, changed, clipboard, model::Result, process};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, VecDeque};
+use std::io::{BufReader, Write};
+use std::process::Child;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_opener::OpenerExt;
+use url::Url;
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Traffic {
+    method: String,
+    path: String,
+    status: u16,
+    elapsed_ms: u64,
+    at_ms: u64,
+    bytes: i64,
+    diagnostic: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Event {
+    status: String,
+    public_url: Option<String>,
+    code: Option<String>,
+    http_status: Option<u16>,
+    traffic: Option<Traffic>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickView {
+    port: u16,
+    status: String,
+    public_url: Option<String>,
+    code: Option<String>,
+    http_status: Option<u16>,
+    traffic: VecDeque<Traffic>,
+    paused: bool,
+    active: bool,
+    checks: u64,
+}
+
+struct QuickRun {
+    running: Option<Running>,
+    view: QuickView,
+    last_traffic_update: Instant,
+}
+
+#[derive(Default)]
+pub struct QuickState {
+    runs: BTreeMap<u16, QuickRun>,
+}
+
+impl QuickState {
+    pub fn view(&self, port: u16) -> Option<QuickView> {
+        self.runs.get(&port).map(|run| run.view.clone())
+    }
+
+    pub fn summaries(&self) -> Vec<serde_json::Value> {
+        self.runs.values().map(|run| serde_json::json!({
+            "port": run.view.port, "status": run.view.status, "publicUrl": run.view.public_url,
+            "code": run.view.code, "httpStatus": run.view.http_status,
+        })).collect()
+    }
+
+    pub fn is_running(&self, port: u16) -> bool {
+        self.runs
+            .get(&port)
+            .is_some_and(|run| run.running.is_some())
+    }
+
+    pub fn snapshot(&self) -> Vec<QuickView> {
+        self.runs.values().map(|run| run.view.clone()).collect()
+    }
+
+    pub fn active(&self) -> bool {
+        self.runs.values().any(|run| run.running.is_some())
+    }
+
+    pub fn end_all(&mut self) -> Vec<Arc<Mutex<Child>>> {
+        self.runs
+            .values_mut()
+            .filter_map(|run| {
+                let process = run.running.as_mut()?;
+                process.pipe.take();
+                run.view.status = "stopping".into();
+                run.view.public_url = None;
+                run.view.http_status = None;
+                Some(process.child.clone())
+            })
+            .collect()
+    }
+
+    pub fn first_link(&self) -> Option<String> {
+        self.runs
+            .values()
+            .find_map(|run| run.view.public_url.clone())
+    }
+}
+
+#[tauri::command]
+pub fn quick_start(
+    app: AppHandle,
+    state: State<'_, Desktop>,
+    port: u16,
+    consent: bool,
+) -> Result<()> {
+    start(&app, &state, port, consent)
+}
+
+pub fn start(app: &AppHandle, state: &Desktop, port: u16, consent: bool) -> Result<()> {
+    if !consent {
+        return Err("consentRequired");
+    }
+    if port == 0 {
+        return Err("invalidTunnel");
+    }
+    let mut inner = state.lock()?;
+    let runs = &inner.quick.runs;
+    if inner.quitting || runs.get(&port).is_some_and(|run| run.running.is_some()) {
+        return Err("alreadyRunning");
+    }
+    if runs.values().filter(|run| run.running.is_some()).count() >= 4 {
+        return Err("tooManyTunnels");
+    }
+    let launched = process::quick(port)?;
+    inner
+        .quick
+        .runs
+        .retain(|number, run| *number == port || run.running.is_some());
+    inner.quick.runs.insert(
+        port,
+        QuickRun {
+            running: Some(Running {
+                child: launched.child.clone(),
+                pipe: Some(launched.input),
+            }),
+            view: QuickView {
+                port,
+                status: "connecting".into(),
+                public_url: None,
+                code: None,
+                http_status: None,
+                traffic: VecDeque::new(),
+                paused: false,
+                active: true,
+                checks: 0,
+            },
+            last_traffic_update: Instant::now(),
+        },
+    );
+    drop(inner);
+    changed(app);
+
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(launched.output);
+        while let Some(event) = process::next_frame(&mut reader) {
+            handle_event(&app, port, event);
+        }
+        drop(reader);
+        if let Ok(mut child) = launched.child.lock() {
+            if matches!(child.try_wait(), Ok(None)) {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+        }
+        if let Ok(mut inner) = app.state::<Desktop>().lock()
+            && let Some(run) = inner.quick.runs.get_mut(&port)
+        {
+            run.running = None;
+            run.view.active = false;
+            run.view.public_url = None;
+            if run.view.status == "stopping" {
+                run.view.status = "stopped".into();
+                run.view.code = None;
+            } else if run.view.status != "error" {
+                run.view.status = "error".into();
+                run.view.code = Some("quickExited".into());
+            }
+        }
+        changed(&app);
+    });
+    Ok(())
+}
+
+fn handle_event(app: &AppHandle, port: u16, event: Event) {
+    let state = app.state::<Desktop>();
+    let Ok(mut inner) = state.lock() else { return };
+    let Some(run) = inner.quick.runs.get_mut(&port) else {
+        return;
+    };
+    if run.view.status == "stopping" {
+        return;
+    }
+    if let Some(traffic) = event.traffic {
+        if run.view.paused {
+            return;
+        }
+        run.view.traffic.push_front(traffic);
+        run.view.traffic.truncate(80);
+        if run.last_traffic_update.elapsed() < Duration::from_millis(250) {
+            return;
+        }
+        run.last_traffic_update = Instant::now();
+    } else {
+        if !matches!(
+            event.status.as_str(),
+            "connecting" | "checking" | "published" | "reconnecting" | "offline" | "error"
+        ) {
+            return;
+        }
+        if matches!(
+            event.status.as_str(),
+            "published" | "offline" | "reconnecting"
+        ) {
+            run.view.checks += 1;
+        }
+        run.view.status = event.status;
+        run.view.public_url = event.public_url.filter(|address| valid_link(address));
+        run.view.http_status = event.http_status;
+        run.view.code = event.code.filter(|code| {
+            matches!(
+                code.as_str(),
+                "quickMissing"
+                    | "quickVersion"
+                    | "quickStart"
+                    | "quickProviderUnavailable"
+                    | "quickExited"
+                    | "localUnavailable"
+                    | "publicUnavailable"
+                    | "websiteStatus"
+                    | "localhostRedirect"
+            )
+        });
+    }
+    drop(inner);
+    changed(app);
+}
+
+fn valid_link(address: &str) -> bool {
+    Url::parse(address).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.port().is_none()
+            && url.path() == "/"
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url
+                .domain()
+                .and_then(|host| host.strip_suffix(".trycloudflare.com"))
+                .is_some_and(crate::model::valid_label)
+    })
+}
+
+#[tauri::command]
+pub fn quick_stop(app: AppHandle, state: State<'_, Desktop>, port: u16) -> Result<()> {
+    stop(&app, &state, port)
+}
+
+pub fn stop(app: &AppHandle, state: &Desktop, port: u16) -> Result<()> {
+    let mut inner = state.lock()?;
+    if let Some(run) = inner.quick.runs.get_mut(&port)
+        && let Some(process) = run.running.as_mut()
+    {
+        run.view.status = "stopping".into();
+        run.view.public_url = None;
+        run.view.http_status = None;
+        process.pipe.take();
+    }
+    drop(inner);
+    changed(app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn quick_check(state: State<'_, Desktop>, port: u16) -> Result<()> {
+    check(&state, port)
+}
+
+pub fn check(state: &Desktop, port: u16) -> Result<()> {
+    let mut inner = state.lock()?;
+    let pipe = inner
+        .quick
+        .runs
+        .get_mut(&port)
+        .and_then(|run| run.running.as_mut())
+        .and_then(|process| process.pipe.as_mut())
+        .ok_or("linkUnavailable")?;
+    pipe.write_all(b"check\n").map_err(|_| "quickExited")
+}
+
+#[tauri::command]
+pub fn quick_link(
+    app: AppHandle,
+    state: State<'_, Desktop>,
+    port: u16,
+    action: String,
+) -> Result<()> {
+    let address = state
+        .lock()?
+        .quick
+        .runs
+        .get(&port)
+        .and_then(|run| run.view.public_url.clone())
+        .ok_or("linkUnavailable")?;
+    match action.as_str() {
+        "copy" => clipboard(&address),
+        "open" => app
+            .opener()
+            .open_url(address, None::<&str>)
+            .map_err(|_| "linkUnavailable"),
+        _ => Err("invalidConfiguration"),
+    }
+}
+
+#[tauri::command]
+pub fn quick_recording(
+    app: AppHandle,
+    state: State<'_, Desktop>,
+    port: u16,
+    action: String,
+) -> Result<()> {
+    let mut inner = state.lock()?;
+    let run = inner.quick.runs.get_mut(&port).ok_or("linkUnavailable")?;
+    match action.as_str() {
+        "clear" => run.view.traffic.clear(),
+        "pause" => run.view.paused = true,
+        "resume" => run.view.paused = false,
+        _ => return Err("invalidConfiguration"),
+    }
+    drop(inner);
+    changed(&app);
+    Ok(())
+}

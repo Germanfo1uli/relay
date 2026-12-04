@@ -63,7 +63,10 @@ fn parse_listeners(output: &str) -> BTreeMap<u16, Service> {
             let Some((host, port)) = value.rsplit_once(':') else {
                 continue;
             };
-            if matches!(process, "ControlCenter" | "relay-gateway" | "relay-agent") {
+            if matches!(
+                process,
+                "ControlCenter" | "relay-gateway" | "relay-agent" | "cloudflared" | "relay-desktop"
+            ) {
                 continue;
             }
             if !matches!(host, "127.0.0.1" | "*" | "[::]") {
@@ -89,7 +92,8 @@ fn parse_listeners(output: &str) -> BTreeMap<u16, Service> {
 
 fn probe(mut service: Service) -> Option<Service> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, service.port));
-    let timeout = Duration::from_millis(220);
+    // A cold development route may compile on the first HEAD request.
+    let timeout = Duration::from_millis(800);
     let mut stream = TcpStream::connect_timeout(&address, timeout).ok()?;
     stream.set_read_timeout(Some(timeout)).ok()?;
     stream.set_write_timeout(Some(timeout)).ok()?;

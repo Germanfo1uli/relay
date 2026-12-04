@@ -8,11 +8,12 @@ import { describe } from "./i18n";
 import type { T } from "./i18n";
 import { Badge, Banner, Button, Field, GatewayFields, PageHeader, Toggle } from "./ui";
 import { Route } from "./route";
+import { quickText } from "./quick-ui";
 
 type Common = { t: T; lang: Language; demo: boolean };
 
-export function SettingsPage({ t, lang, demo, initial, health, pending, failure, onSave, onCheck, onErase, onDemo }:
-  Common & { initial: Settings; health: Health; pending: boolean; failure: string; onSave: (settings: Settings) => void; onCheck: (gateway: Gateway) => void; onErase: () => void; onDemo: () => void }) {
+export function SettingsPage({ t, lang, demo, initial, health, pending, failure, onSave, onCheck, onErase, onDemo, onTour, onManaged }:
+  Common & { initial: Settings; health: Health; pending: boolean; failure: string; onSave: (settings: Settings) => void; onCheck: (gateway: Gateway) => void; onErase: () => void; onDemo: () => void; onTour: () => void; onManaged: () => void }) {
   const [settings, setSettings] = useState(initial);
   const dirty = JSON.stringify(settings) !== JSON.stringify(initial);
   const update = <Key extends keyof Settings>(key: Key, value: Settings[Key]) => setSettings((state) => ({...state, [key]: value}));
@@ -25,6 +26,9 @@ export function SettingsPage({ t, lang, demo, initial, health, pending, failure,
           <div className="settings-check"><Button icon={RefreshCw} onClick={() => onCheck(settings.gateway)} loading={pending} disabled={!settings.gateway.server || demo}>{t("check")}</Button>
             <Badge state={health.state}>{t(health.state)}</Badge>{health.checkedAt && <span className="dim">{t("checked")} {new Date(health.checkedAt).toLocaleTimeString(lang, {hour: "2-digit", minute: "2-digit"})}</span>}</div>
           {health.state === "offline" && !failure && <Banner>{describe(health.code, lang)}</Banner>}
+          {!demo && initial.gateway.server && !dirty && <Button icon={KeyRound} onClick={onManaged} disabled={pending}>
+            {initial.managedGateway ? quickText(lang).managedConnected : quickText(lang).managedConnect}
+          </Button>}
         </div>
       </SettingsSection>
       <SettingsSection title={t("appearance")} icon={<Circle size={17}/>}>
@@ -33,6 +37,7 @@ export function SettingsPage({ t, lang, demo, initial, health, pending, failure,
         </select></Field><Field label={t("displayLanguage")}><select value={settings.language} onChange={(event) => update("language", event.target.value as Language)}>
           <option value="en">{t("english")}</option><option value="ru">{t("russian")}</option></select></Field></div>
         {demo && <Button onClick={() => onSave(settings)} disabled={!dirty}>{t("save")}</Button>}
+        {!demo && <Button onClick={onTour}>{quickText(lang).tour}</Button>}
       </SettingsSection>
       <SettingsSection title={t("keyboard")} icon={<Terminal size={17}/>}>
         <div className="settings-row">

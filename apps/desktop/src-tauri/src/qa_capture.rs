@@ -95,9 +95,18 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
                 )?;
                 std::fs::write(folder.join("ready-ms"), crate::model::now().to_string())
                     .map_err(|error| error.to_string())?;
-                data.as_ref()
-                    .map(|fixture| scenario(&window, &folder, fixture))
-                    .transpose()
+                if let Some(port) = std::env::var("RELAY_QA_QUICK_PORT")
+                    .ok()
+                    .and_then(|value| value.parse::<u16>().ok())
+                    .filter(|port| *port != 0)
+                    && std::env::var_os("RELAY_TEST_PROFILE").is_some()
+                {
+                    quick_scenario(&window, &folder, port).map(Some)
+                } else {
+                    data.as_ref()
+                        .map(|fixture| scenario(&window, &folder, fixture))
+                        .transpose()
+                }
             })();
             let report = match result {
                 Ok(Some(data)) => data,
@@ -171,7 +180,11 @@ fn eval(window: &WebviewWindow, js: &str) -> TestResult<String> {
 }
 
 fn wait(window: &WebviewWindow, expression: &str) -> TestResult<()> {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    wait_up_to(window, expression, Duration::from_secs(15))
+}
+
+fn wait_up_to(window: &WebviewWindow, expression: &str, duration: Duration) -> TestResult<()> {
+    let deadline = Instant::now() + duration;
     while Instant::now() < deadline {
         if eval(window, &format!("return !!({expression});")).is_ok_and(|value| value == "true") {
             return Ok(());
@@ -209,13 +222,92 @@ fn snapshots_enabled() -> bool {
     std::env::var_os("RELAY_QA_NO_SNAPSHOTS").is_none()
 }
 
+fn quick_scenario(
+    window: &WebviewWindow,
+    folder: &Path,
+    port: u16,
+) -> TestResult<serde_json::Value> {
+    wait(window, "document.querySelector('.quick-provider')")?;
+    eval(window, include_str!("../../tests/native-scenario.js"))?;
+    wait(
+        window,
+        &format!(
+            "Array.from(document.querySelectorAll('.discovered-service code')).some(el => el.textContent.includes(':{port}'))"
+        ),
+    )?;
+    eval(
+        window,
+        &format!("q.set(document.querySelector('.search-field input'), {port});"),
+    )?;
+    wait(
+        window,
+        "document.querySelectorAll('.discovered-service').length === 1",
+    )?;
+    shot(window, folder, "01-local-services")?;
+    eval(
+        window,
+        &format!(
+            "Array.from(document.querySelectorAll('.discovered-service')).find(el => el.querySelector('code').textContent.endsWith(':{port}')).querySelector('.button').click();"
+        ),
+    )?;
+    wait(
+        window,
+        "document.querySelector('dialog[open] [name=quick-port]')",
+    )?;
+    shot(window, folder, "02-publish-consent")?;
+    eval(
+        window,
+        "document.querySelector('dialog[open] button[type=submit]').click();",
+    )?;
+    wait(window, "document.querySelector('.quick-publication')")?;
+    shot(window, folder, "03-connecting")?;
+    wait_up_to(
+        window,
+        "document.querySelector('.quick-publication .quick-link-row, .quick-publication .banner')",
+        Duration::from_secs(75),
+    )?;
+    let published = eval(
+        window,
+        "return !!document.querySelector('.quick-publication .quick-link-row');",
+    )? == "true";
+    shot(
+        window,
+        folder,
+        if published {
+            "04-published"
+        } else {
+            "04-provider-diagnostic"
+        },
+    )?;
+    if eval(
+        window,
+        "return !!Array.from(document.querySelectorAll('.quick-publication button')).find(el => el.textContent.includes('Stop publishing') && !el.disabled);",
+    )? == "true"
+    {
+        eval(window, "q.click('Stop publishing');")?;
+        wait(window, "q.has('Stopped')")?;
+        shot(window, folder, "05-stopped")?;
+    }
+    window
+        .set_size(tauri::LogicalSize::new(700.0, 620.0))
+        .map_err(|error| error.to_string())?;
+    wait(window, "window.innerWidth <= 710")?;
+    shot(window, folder, "06-narrow-window")?;
+    Ok(
+        serde_json::json!({ "status": "passed", "publicRouteVerifiedFromThisMac": published,
+        "independentNetworkVerified": false, "localPort": port }),
+    )
+}
+
 fn scenario(
     window: &WebviewWindow,
     folder: &Path,
     fixture: &Fixture,
 ) -> TestResult<serde_json::Value> {
-    wait(window, "document.querySelector('.welcome-scene h1')")?;
+    wait(window, "document.querySelector('.quick-provider')")?;
     eval(window, include_str!("../../tests/native-scenario.js"))?;
+    eval(window, "q.click('Your Gateway');")?;
+    wait(window, "document.querySelector('.welcome-scene h1')")?;
     let a = fixture
         .tunnels
         .first()

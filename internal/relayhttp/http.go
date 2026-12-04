@@ -16,7 +16,7 @@ var errResponseTooLarge = errors.New("upstream response exceeds Relay limit")
 
 func Prepare(w http.ResponseWriter, r *http.Request) bool {
 	if r.Method == http.MethodConnect || r.URL.IsAbs() || !strings.HasPrefix(r.URL.Path, "/") ||
-		r.Header.Get("Upgrade") != "" {
+		(r.Header.Get("Upgrade") != "" && !WebSocket(r)) {
 		http.Error(w, "unsupported request", http.StatusBadRequest)
 		return false
 	}
@@ -26,6 +26,32 @@ func Prepare(w http.ResponseWriter, r *http.Request) bool {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, protocol.MaxRequestBytes)
 	return true
+}
+
+func WebSocket(r *http.Request) bool {
+	return r.Method == http.MethodGet && r.ProtoMajor == 1 && r.ContentLength == 0 &&
+		len(r.TransferEncoding) == 0 && len(r.Header.Values("Upgrade")) == 1 &&
+		strings.EqualFold(r.Header.Get("Upgrade"), "websocket") &&
+		hasHeaderToken(r.Header.Values("Connection"), "upgrade")
+}
+
+func hasHeaderToken(values []string, token string) bool {
+	for _, line := range values {
+		for value := range strings.SplitSeq(line, ",") {
+			if strings.EqualFold(strings.TrimSpace(value), token) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func Timeout(w http.ResponseWriter, r *http.Request) time.Duration {
+	if WebSocket(r) || hasHeaderToken(r.Header.Values("Accept"), "text/event-stream") {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(protocol.StreamTimeout + 5*time.Second))
+		return protocol.StreamTimeout
+	}
+	return protocol.RequestTimeout
 }
 
 func StripForwarding(headers http.Header) {
@@ -48,7 +74,15 @@ func Proxy(transport http.RoundTripper, rewrite func(*httputil.ProxyRequest)) *h
 		ModifyResponse: func(response *http.Response) error {
 			response.Header.Del("Alt-Svc")
 			if response.StatusCode == http.StatusSwitchingProtocols {
-				return errors.New("HTTP upgrades are unsupported")
+				duplex, ok := response.Body.(io.ReadWriteCloser)
+				if !ok || !WebSocket(response.Request) {
+					return errors.New("unsupported HTTP upgrade")
+				}
+				response.Body = &boundedDuplex{ReadWriteCloser: duplex,
+					incoming: boundedBody{ReadCloser: duplex, remaining: protocol.MaxStreamBytes},
+					outgoing: protocol.MaxStreamBytes,
+				}
+				return nil
 			}
 			if response.Body == http.NoBody {
 				return nil
@@ -76,6 +110,22 @@ func Proxy(transport http.RoundTripper, rewrite func(*httputil.ProxyRequest)) *h
 		// Flush finite streaming responses without accumulating a full body.
 		FlushInterval: -1,
 	}
+}
+
+type boundedDuplex struct {
+	io.ReadWriteCloser
+	incoming boundedBody
+	outgoing int64
+}
+
+func (body *boundedDuplex) Read(buf []byte) (int, error) { return body.incoming.Read(buf) }
+func (body *boundedDuplex) Write(buf []byte) (int, error) {
+	if int64(len(buf)) > body.outgoing {
+		return 0, errors.New("websocket data limit exceeded")
+	}
+	n, err := body.ReadWriteCloser.Write(buf)
+	body.outgoing -= int64(n)
+	return n, err
 }
 
 func Transport() *http.Transport {

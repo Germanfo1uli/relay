@@ -166,7 +166,7 @@ func (a *Agent) serve(ctx context.Context, report func(Event)) (time.Duration, b
 			if !relayhttp.Prepare(w, r) {
 				return
 			}
-			request, cancel := context.WithTimeout(r.Context(), protocol.RequestTimeout)
+			request, cancel := context.WithTimeout(r.Context(), relayhttp.Timeout(w, r))
 			defer cancel()
 			proxy.ServeHTTP(w, r.WithContext(request))
 		}),

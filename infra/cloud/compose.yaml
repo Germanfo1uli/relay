@@ -1,0 +1,105 @@
+name: relay-cloud
+
+services:
+  caddy:
+    image: relay-cloud-edge:${RELAY_RELEASE:-0.3.0}
+    build:
+      context: .
+      dockerfile: Dockerfile.caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${RELAY_SECRETS_DIR:?set RELAY_SECRETS_DIR}/dns-token:/run/relay/dns-token:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    environment:
+      RELAY_CONTROL_HOST: "${RELAY_CONTROL_HOST:?set RELAY_CONTROL_HOST}"
+      RELAY_PUBLIC_DOMAIN: "${RELAY_PUBLIC_DOMAIN:?set RELAY_PUBLIC_DOMAIN}"
+      RELAY_ACME_EMAIL: "${RELAY_ACME_EMAIL:?set RELAY_ACME_EMAIL}"
+    networks:
+      edge:
+        ipv4_address: "${RELAY_CADDY_IP:-172.29.55.2}"
+    depends_on:
+      gateway:
+        condition: service_healthy
+    security_opt: [no-new-privileges:true]
+    logging: &logs
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  gateway:
+    image: relay-cloud-gateway:${RELAY_RELEASE:-0.3.0}
+    build:
+      context: ../..
+      dockerfile: infra/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    environment:
+      RELAY_CONTROL_HOST: "${RELAY_CONTROL_HOST:?set RELAY_CONTROL_HOST}"
+      RELAY_PUBLIC_DOMAIN: "${RELAY_PUBLIC_DOMAIN:?set RELAY_PUBLIC_DOMAIN}"
+      RELAY_DATABASE_DSN_FILE: /run/relay/database-dsn
+    command:
+      - --listen
+      - :8080
+      - --control-host
+      - "${RELAY_CONTROL_HOST:?set RELAY_CONTROL_HOST}"
+      - --public-domain
+      - "${RELAY_PUBLIC_DOMAIN:?set RELAY_PUBLIC_DOMAIN}"
+      - --trusted-proxy
+      - "${RELAY_CADDY_IP:-172.29.55.2}"
+    volumes:
+      - ${RELAY_SECRETS_DIR:?set RELAY_SECRETS_DIR}/database-dsn:/run/relay/database-dsn:ro
+    networks: [edge, database]
+    healthcheck:
+      test: ["CMD", "/relay-gateway", "probe", "127.0.0.1:8080"]
+      interval: 10s
+      timeout: 2s
+      retries: 5
+      start_period: 5s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    stop_grace_period: 15s
+    logging: *logs
+
+  postgres:
+    image: postgres:18.7-alpine3.24
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: relay_admin
+      POSTGRES_DB: relay
+      POSTGRES_PASSWORD_FILE: /run/relay/pg-admin-password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    volumes:
+      - postgres_data:/var/lib/postgresql
+      - ./postgres-init.sh:/docker-entrypoint-initdb.d/10-relay.sh:ro
+      - ${RELAY_SECRETS_DIR:?set RELAY_SECRETS_DIR}/pg-admin-password:/run/relay/pg-admin-password:ro
+      - ${RELAY_SECRETS_DIR:?set RELAY_SECRETS_DIR}/pg-app-password:/run/relay/pg-app-password:ro
+    networks: [database]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "relay_admin", "-d", "relay"]
+      interval: 5s
+      timeout: 3s
+      retries: 8
+    security_opt: [no-new-privileges:true]
+    logging: *logs
+
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: "${RELAY_EDGE_SUBNET:-172.29.55.0/28}"
+  database:
+    internal: true
+
+volumes:
+  caddy_data:
+  caddy_config:
+  postgres_data:

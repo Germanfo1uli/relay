@@ -47,6 +47,7 @@ impl Gateway {
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub gateway: Gateway,
+    pub managed_gateway: bool,
     pub theme: String,
     pub language: String,
     pub palette_key: String,
@@ -59,6 +60,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             gateway: Gateway::default(),
+            managed_gateway: false,
             theme: "dark".into(),
             language: "en".into(),
             palette_key: "k".into(),
@@ -190,6 +192,7 @@ pub struct Snapshot {
     pub activity: Vec<Activity>,
     pub health: Health,
     pub started_at: u64,
+    pub quick: Vec<crate::quick::QuickView>,
 }
 
 pub fn now() -> u64 {

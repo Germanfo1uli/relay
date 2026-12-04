@@ -1,9 +1,10 @@
 use crate::model::{AgentEvent, Gateway, Result, Tunnel, safe_code};
-use serde::Serialize;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use zeroize::Zeroize;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -16,6 +17,8 @@ struct Handshake<'a> {
     name: &'a str,
     token: &'a str,
     port: u16,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    cloudflared: &'a str,
 }
 
 pub struct Launched {
@@ -24,9 +27,9 @@ pub struct Launched {
     pub output: ChildStdout,
 }
 
-fn binary() -> Result<PathBuf> {
+fn binary(name: &str, missing: &'static str) -> Result<PathBuf> {
     let executable = std::env::current_exe().map_err(|_| "agentMissing")?;
-    let bundled = executable.with_file_name("relay-agent");
+    let bundled = executable.with_file_name(name);
     if bundled.is_file() {
         return Ok(bundled);
     }
@@ -39,16 +42,16 @@ fn binary() -> Result<PathBuf> {
         };
         let local = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("binaries")
-            .join(format!("relay-agent-{triple}"));
+            .join(format!("{name}-{triple}"));
         if local.is_file() {
             return Ok(local);
         }
     }
-    Err("agentMissing")
+    Err(missing)
 }
 
 fn launch(handshake: &Handshake<'_>) -> Result<Launched> {
-    let mut child = Command::new(binary()?)
+    let mut child = Command::new(binary("relay-agent", "agentMissing")?)
         .arg("__desktop")
         .env_remove("RELAY_TOKEN")
         .env_remove("RELAY_TOKEN_FILE")
@@ -84,15 +87,28 @@ pub fn share(gateway: &Gateway, tunnel: &Tunnel, token: &str) -> Result<Launched
         name: &tunnel.name,
         token,
         port: tunnel.port,
+        cloudflared: "",
+    })
+}
+
+pub fn quick(port: u16) -> Result<Launched> {
+    let cloudflared = binary("cloudflared", "quickMissing")?;
+    let cloudflared = cloudflared.to_str().ok_or("quickMissing")?;
+    launch(&Handshake {
+        version: 1,
+        action: "quick",
+        server: "",
+        ca_file: "",
+        resolve_loopback: false,
+        name: "",
+        token: "",
+        port,
+        cloudflared,
     })
 }
 
 pub fn doctor(gateway: &Gateway) -> Result<Option<String>> {
-    let Launched {
-        child,
-        input,
-        output,
-    } = launch(&Handshake {
+    let event: AgentEvent = single_frame(&Handshake {
         version: 1,
         action: "doctor",
         server: &gateway.server,
@@ -101,15 +117,8 @@ pub fn doctor(gateway: &Gateway) -> Result<Option<String>> {
         name: "",
         token: "",
         port: 0,
+        cloudflared: "",
     })?;
-    drop(input);
-    let mut reader = BufReader::new(output);
-    let event = next_event(&mut reader);
-    let mut child = child.lock().map_err(|_| "agentProtocol")?;
-    let _ = child.wait();
-    let Some(event) = event else {
-        return Err("agentProtocol");
-    };
     match event.status.as_str() {
         "healthy" => Ok(None),
         "error" => Ok(safe_code(event.code.as_deref()).or(Some("unreachable".into()))),
@@ -117,7 +126,65 @@ pub fn doctor(gateway: &Gateway) -> Result<Option<String>> {
     }
 }
 
+#[derive(Deserialize, Default)]
+pub struct ManagedReply {
+    pub session: Option<String>,
+    pub name: Option<String>,
+    pub token: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ManagedEvent {
+    code: Option<String>,
+    managed: Option<ManagedReply>,
+}
+
+pub fn managed(
+    gateway: &Gateway,
+    action: &'static str,
+    token: &str,
+    name: &str,
+) -> Result<ManagedReply> {
+    let event: ManagedEvent = single_frame(&Handshake {
+        version: 1,
+        action,
+        server: &gateway.server,
+        ca_file: &gateway.ca_file,
+        resolve_loopback: gateway.resolve_loopback,
+        name,
+        token,
+        port: 0,
+        cloudflared: "",
+    })?;
+    event.managed.ok_or(match event.code.as_deref() {
+        Some("managedUnauthorized") => "managedUnauthorized",
+        Some("managedNotEnabled") => "managedNotEnabled",
+        Some("unreachable") => "unreachable",
+        Some("busy") => "busy",
+        _ => "managedUnavailable",
+    })
+}
+
+fn single_frame<T: DeserializeOwned>(handshake: &Handshake<'_>) -> Result<T> {
+    let Launched {
+        child,
+        input,
+        output,
+    } = launch(handshake)?;
+    drop(input);
+    let mut reader = BufReader::new(output);
+    let event = next_frame(&mut reader);
+    drop(reader);
+    let mut child = child.lock().map_err(|_| "agentProtocol")?;
+    let _ = child.wait();
+    event.ok_or("agentProtocol")
+}
+
 pub fn next_event(reader: &mut BufReader<ChildStdout>) -> Option<AgentEvent> {
+    next_frame(reader)
+}
+
+pub fn next_frame<T: DeserializeOwned>(reader: &mut BufReader<ChildStdout>) -> Option<T> {
     let bytes = reader.fill_buf().ok()?;
     if bytes.is_empty() {
         return None;
@@ -136,7 +203,9 @@ pub fn next_event(reader: &mut BufReader<ChildStdout>) -> Option<AgentEvent> {
         frame.extend_from_slice(&available[..count]);
         reader.consume(count);
         if newline.is_some() {
-            return serde_json::from_slice(&frame).ok();
+            let result = serde_json::from_slice(&frame).ok();
+            frame.zeroize();
+            return result;
         }
     }
 }

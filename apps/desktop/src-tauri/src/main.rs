@@ -1,10 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cloud;
+mod control;
 mod discovery;
 mod model;
 mod process;
 #[cfg(feature = "qa-capture")]
 mod qa_capture;
+mod quick;
 mod secrets;
 mod storage;
 
@@ -42,6 +45,7 @@ struct Run {
 struct Inner {
     store: Store,
     runs: HashMap<i64, Run>,
+    quick: quick::QuickState,
     health: Option<(Gateway, Health)>,
     activity: VecDeque<(String, Activity)>,
     started_at: u64,
@@ -134,16 +138,19 @@ fn snapshot(state: State<'_, Desktop>) -> Result<Snapshot> {
         activity,
         health,
         started_at: inner.started_at,
+        quick: inner.quick.snapshot(),
     })
 }
 
 #[tauri::command]
 fn save_settings(app: AppHandle, state: State<'_, Desktop>, settings: Settings) -> Result<()> {
-    let settings = settings.validate()?;
+    let mut settings = settings.validate()?;
     let inner = state.lock()?;
-    if settings.gateway != inner.store.settings()?.gateway && inner.any_active() {
+    let saved = inner.store.settings()?;
+    if settings.gateway != saved.gateway && inner.any_active() {
         return Err("stopBeforeChange");
     }
+    settings.managed_gateway = settings.gateway == saved.gateway && saved.managed_gateway;
     inner.store.save_settings(&settings)?;
     drop(inner);
     if let Some(tray) = app.tray_by_id("relay") {
@@ -575,7 +582,7 @@ fn clear_local_data(app: AppHandle, state: State<'_, Desktop>, consent: bool) ->
         return Err("consentRequired");
     }
     let mut inner = state.lock()?;
-    if inner.any_active() {
+    if inner.any_active() || inner.quick.active() {
         return Err("stopBeforeChange");
     }
     for (server, name) in inner.store.credentials()? {
@@ -586,6 +593,7 @@ fn clear_local_data(app: AppHandle, state: State<'_, Desktop>, consent: bool) ->
     inner.activity.clear();
     inner.health = None;
     inner.runs.clear();
+    inner.quick = quick::QuickState::default();
     drop(inner);
     changed(&app);
     Ok(())
@@ -659,6 +667,7 @@ fn tray_action(app: &AppHandle, action: &str) {
                     .filter(|run| run.status.phase == Phase::Connected)
                     .max_by_key(|run| run.status.connected_at)
                     .and_then(|run| run.status.public_url.clone())
+                    .or_else(|| inner.quick.first_link())
             });
             if let Some(address) = address {
                 let _ = clipboard(&address);
@@ -671,6 +680,7 @@ fn tray_action(app: &AppHandle, action: &str) {
                 for id in ids {
                     inner.stop(id);
                 }
+                inner.quick.end_all();
             }
             changed(app);
         }
@@ -686,6 +696,7 @@ fn quit(app: &AppHandle) {
             return;
         }
         inner.quitting = true;
+        children.extend(inner.quick.end_all());
         for run in inner.runs.values_mut() {
             if let Some(running) = &mut run.running {
                 running.pipe.take();
@@ -739,15 +750,16 @@ fn main() {
             let store = Store::open(&path.join("relay.sqlite3")).map_err(std::io::Error::other)?;
             let settings = store.settings().map_err(std::io::Error::other)?;
             let russian = settings.language == "ru";
-            let compact = settings.gateway.server.is_empty();
             app.manage(Desktop(Mutex::new(Inner {
                 store,
                 runs: HashMap::new(),
+                quick: quick::QuickState::default(),
                 activity: VecDeque::new(),
                 health: None,
                 started_at: now(),
                 quitting: false,
             })));
+            control::start(app.handle(), &path)?;
             TrayIconBuilder::with_id("relay")
                 .icon_templated(tauri::image::Image::from_bytes(include_bytes!(
                     "../icons/tray.png"
@@ -759,7 +771,7 @@ fn main() {
             #[cfg(feature = "qa-capture")]
             qa_capture::setup(app)?;
             if let Some(window) = app.get_webview_window("main") {
-                set_layout(window.clone(), compact).map_err(std::io::Error::other)?;
+                set_layout(window.clone(), false).map_err(std::io::Error::other)?;
                 window.show()?;
             }
             Ok(())
@@ -796,6 +808,13 @@ fn main() {
             register_device,
             open_local,
             set_layout,
+            quick::quick_start,
+            quick::quick_stop,
+            quick::quick_check,
+            quick::quick_link,
+            quick::quick_recording,
+            cloud::managed_sign_in,
+            cloud::managed_publish,
         ])
         .build(tauri::generate_context!())
         .expect("initialize Relay");

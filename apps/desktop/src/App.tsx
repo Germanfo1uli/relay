@@ -18,6 +18,8 @@ import type { TunnelActions } from "./workspace";
 import { Wizard } from "./wizard";
 import { Palette } from "./palette";
 import { design } from "./design";
+import { newTour, QuickCoach, QuickProviderInfo, QuickPublications, quickMessage, quickText, readTour, saveTour } from "./quick-ui";
+import type { QuickActions, Tour } from "./quick-ui";
 
 const pages = [
   { page: "tunnels", icon: Link2 },
@@ -31,6 +33,8 @@ type Modal =
   | { kind: "publish" | "deleteTunnel" | "qr"; tunnel: Tunnel }
   | { kind: "project"; project?: Project }
   | { kind: "member" | "deleteProject"; project: Project }
+  | { kind: "quick-publish"; port: number; managed?: boolean }
+  | { kind: "quick-qr"; url: string }
   | { kind: "guide" | "erase" | "palette" };
 type Menu = { tunnel: Tunnel; x: number; y: number };
 
@@ -39,7 +43,7 @@ const useWorkspace = create<{
   resizeSidebar: (sidebar: number) => void; resizeInspector: (inspector: number) => void;
   go: (page: Page) => void; setDemo: (demo: boolean) => void; demoPrefs: (theme: Theme, language: Language) => void;
 }>((set) => ({
-  page: "tunnels", demo: false, sidebar: 202, inspector: 304, demoTheme: null, demoLanguage: null,
+  page: "services", demo: false, sidebar: 202, inspector: 304, demoTheme: null, demoLanguage: null,
   resizeSidebar: (sidebar) => set({ sidebar }), resizeInspector: (inspector) => set({ inspector }),
   go: (page) => set({ page }), setDemo: (demo) => set({ demo, page: "tunnels" }),
   demoPrefs: (demoTheme, demoLanguage) => set({ demoTheme, demoLanguage }),
@@ -62,6 +66,8 @@ export function App() {
   const [tested, setTested] = useState<Health | null>(null);
   const pane = useRef<HTMLElement>(null);
   const [setupSession, setSetupSession] = useState(false);
+  const [serviceProvider, setServiceProvider] = useState<"quick" | "gateway">("quick");
+  const [tour, setTour] = useState(readTour);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [projectId, setProjectId] = useState<number | null>(null);
   const sidebar = useWorkspace((workspace) => workspace.sidebar);
@@ -78,8 +84,10 @@ export function App() {
   const lang = data.settings.language;
   const t = translate(lang);
   const d = design(lang);
+  const q = quickText(lang);
   const configured = Boolean(data.settings.gateway.server);
-  const displayed = demo || (configured && !setupSession);
+  const displayed = demo || !setupSession;
+  const quickMode = desktop && !demo && (serviceProvider === "quick" || !configured);
   const selected = page === "tunnels" ? data.tunnels.find((tunnel) => tunnel.id === selectedId) : undefined;
   const scanEnabled = real.settings.discoverOnOpen || manualScan;
   const discovery = useQuery({
@@ -132,7 +140,9 @@ export function App() {
   const dismiss = () => { if (!pending) { setDialog(null); setFailure(""); } };
 
   function newTunnel(port = 0, project?: number) {
-    if (demo || !configured) return;
+    if (demo || !desktop) return;
+    if (quickMode) { route("services"); publishQuick(port); return; }
+    if (!configured) return;
     open({ kind: "tunnel", input: { id: null, name: "", label: "", port, projectId: project ?? null } });
   }
 
@@ -152,11 +162,16 @@ export function App() {
         setFailure("");
         setMenu(null);
         setDialog({ kind: "palette" });
-      } else if (key === "n" && !dialog && configured && !demo) {
+      } else if (key === "n" && !dialog && (configured || quickMode) && !demo) {
         event.preventDefault();
         setFailure("");
-        setDialog({ kind: "tunnel", input: { id: null, name: "", label: "", port: 0, projectId: null } });
-      } else if (key === "r" && configured && !demo) {
+        if (quickMode) {
+          go("services");
+          setDialog({ kind: "quick-publish", port: 0 });
+        } else {
+          setDialog({ kind: "tunnel", input: { id: null, name: "", label: "", port: 0, projectId: null } });
+        }
+      } else if (key === "r" && (configured || quickMode) && !demo) {
         event.preventDefault();
         setManualScan(true);
         if (scanEnabled) void refetchServices();
@@ -164,7 +179,7 @@ export function App() {
     }
     window.addEventListener("keydown", shortcuts);
     return () => window.removeEventListener("keydown", shortcuts);
-  }, [configured, data.settings.paletteKey, demo, dialog, refetchServices, menu, scanEnabled]);
+  }, [configured, data.settings.paletteKey, demo, dialog, go, quickMode, refetchServices, menu, scanEnabled]);
 
   async function perform(task: () => Promise<void>, success?: string) {
     setPending(true);
@@ -173,7 +188,7 @@ export function App() {
       await task();
       if (success) setToast(success);
     } catch (error) {
-      setFailure(describe(error, lang));
+      setFailure(quickMessage(String(error), 0, lang) || describe(error, lang));
     } finally {
       setPending(false);
     }
@@ -188,6 +203,35 @@ export function App() {
   function toggleDemo() {
     setFailure(""); setTested(null); setDialog(null); setMenu(null); setProjectId(null); setSelectedId(null); setDemo(!demo);
   }
+  function updateTour(next: Tour) {
+    setTour(next);
+    saveTour(next);
+  }
+  function chooseGateway() {
+    if (configured) setServiceProvider("gateway");
+    else setSetupSession(true);
+  }
+  function publishQuick(port: number) {
+    open({ kind: "quick-publish", port });
+  }
+  const quickActions: QuickActions = {
+    onLink: (port, action) => {
+      void perform(async () => {
+        await api.quickLink(port, action);
+        if (tour.port === port && action === "copy") updateTour({ ...tour, copied: true });
+      }, action === "copy" ? t("copied") : undefined);
+    },
+    onCheck: (port) => {
+      void perform(async () => {
+        const checks = data.quick.find((item) => item.port === port)?.checks ?? 0;
+        await api.quickCheck(port);
+        if (tour.port === port) updateTour({ ...tour, checkedFrom: checks });
+      });
+    },
+    onStop: (port) => { void perform(() => api.quickStop(port)); },
+    onQR: (url) => open({ kind: "quick-qr", url }),
+    onRecord: (port, action) => { void perform(() => api.quickRecording(port, action)); },
+  };
   function checkGateway(gateway: Gateway) {
     void perform(async () => {
       const result = await api.check(gateway);
@@ -249,6 +293,8 @@ export function App() {
       case "member": return t("addService");
       case "erase": return t("eraseQuestion");
       case "qr": return t("qr");
+      case "quick-publish": return dialog.managed ? q.managedTitle : q.title;
+      case "quick-qr": return t("qr");
     }
   })() : "";
   return <div className={`shell ${displayed ? "workspace" : "setup-shell"} ${selected ? "has-inspector" : ""}`}
@@ -259,7 +305,8 @@ export function App() {
       <div className="title-actions">
         {demo && <div className="demo-pill"><FlaskConical size={13}/>{t("demo")}</div>}
         {displayed ? <button className="command-button" onClick={() => open({ kind: "palette" })}><Search size={15}/><span>{t("commands")}</span><kbd>⌘ {data.settings.paletteKey.toUpperCase()}</kbd></button>
-          : <Button tone="ghost" disabled={!desktop} onClick={() => saveSettings({...real.settings, language: lang === "en" ? "ru" : "en"})}>{lang === "en" ? t("russian") : t("english")}</Button>}
+          : <><Button tone="ghost" onClick={() => { setSetupSession(false); setServiceProvider("quick"); route("services"); }}>{q.title}</Button>
+            <Button tone="ghost" disabled={!desktop} onClick={() => saveSettings({...real.settings, language: lang === "en" ? "ru" : "en"})}>{lang === "en" ? t("russian") : t("english")}</Button></>}
       </div>
     </div>
 
@@ -273,7 +320,7 @@ export function App() {
       <div className="sidebar-footer">
         {demo && <Button tone="ghost" icon={FlaskConical} onClick={toggleDemo}>{t("exitDemo")}</Button>}
         <button className="side-settings" onClick={() => route("settings")} aria-current={page === "settings" ? "page" : undefined} title={t("settings")}><Settings2 size={16}/><span>{t("settings")}</span></button>
-        <button className="side-gateway" onClick={() => route("overview")} title={t("gateway")}>
+        <button className="side-gateway" onClick={() => { if (!configured && !demo) chooseGateway(); else route("overview"); }} title={t("gateway")}>
           <div className="side-glyph"><RadioTower size={16}/></div><div className="min-w-0"><strong>{t("gateway")}</strong><small className="ellipsis">{getHost(data.settings.gateway.server)}</small></div>
           <i className={data.health.state}/>
         </button>
@@ -286,24 +333,45 @@ export function App() {
         : snapshot.isError && !demo ? <Banner>{describe(snapshot.error, lang)} <Button onClick={() => void refreshSnapshot()}>{t("refresh")}</Button></Banner>
         : !displayed ? <Wizard t={t} lang={lang} settings={real.settings} services={services} tunnels={real.tunnels}
           refresh={refreshSnapshot} onBegin={() => setSetupSession(true)} onFinish={(id) => {
-            setSetupSession(false); setSelectedId(id ?? null); route("tunnels");
+            setSetupSession(false); setServiceProvider("gateway"); setSelectedId(id ?? null); route("tunnels");
           }} onGuide={() => open({ kind: "guide" })} onDemo={toggleDemo}/>
           : <>
             {demo && <div className="demo-banner"><FlaskConical size={15}/><span>{t("demoNotice")}</span></div>}
             {failure && !dialog && page !== "settings" && <Banner>{failure}</Banner>}
             {page === "overview" && <GatewayPage t={t} lang={lang} demo={demo} data={data} busy={pending} onCheck={() => checkGateway(data.settings.gateway)}/>}
-            {page === "tunnels" && <TunnelsPage t={t} lang={lang} demo={demo} rows={data.tunnels} projects={data.projects}
-              projectId={projectId} onProject={setProjectId} selectedId={selectedId} onSelect={setSelectedId} actions={actions}/>}
-            {page === "services" && <ServicesPage t={t} lang={lang} demo={demo} services={services} pending={!demo && discovery.isFetching}
-              failure={discovery.isError ? describe(discovery.error, lang) : ""} scanEnabled={scanEnabled} onRefresh={refreshServices} actions={actions}/>}
+            {page === "tunnels" && <>
+              {(data.tunnels.length > 0 || data.quick.length === 0) && <TunnelsPage t={t} lang={lang} demo={demo} rows={data.tunnels} projects={data.projects}
+                projectId={projectId} onProject={setProjectId} selectedId={selectedId} onSelect={setSelectedId} actions={actions}/>}
+              {!demo && <QuickPublications lang={lang} t={t} tunnels={data.quick} actions={quickActions} tour={tour}/>}
+            </>}
+            {page === "services" && <ServicesPage t={t} lang={lang} demo={demo || !desktop} services={services} pending={!demo && discovery.isFetching}
+              failure={discovery.isError ? describe(discovery.error, lang) : ""} scanEnabled={scanEnabled} onRefresh={refreshServices}
+              quickPort={quickMode && tour.step === 2 ? tour.port : undefined}
+              activePorts={quickMode ? data.quick.filter((item) => item.active).map((item) => item.port) : []}
+              actions={quickMode ? { ...actions, onNew: (port = 0) => publishQuick(port) }
+                : !demo && data.settings.managedGateway ? { ...actions, onNew: (port = 0) => open({ kind: "quick-publish", port, managed: true }) } : actions}
+              lead={quickMode ? <><QuickProviderInfo lang={lang} onProvider={chooseGateway}/>
+                <QuickCoach lang={lang} tour={tour} services={services} tunnels={data.quick} onChange={updateTour}/></>
+                : !demo && desktop && <div className="quick-actions provider-switch"><Button onClick={() => setServiceProvider("quick")}>{q.title}</Button></div>}
+              tail={!demo && <QuickPublications lang={lang} t={t} tunnels={data.quick} actions={quickActions} tour={tour}/>}/>}
             {page === "projects" && <ProjectsPage t={t} lang={lang} demo={demo} projects={data.projects} services={services} tunnels={data.tunnels}
+              quick={data.quick} onQuickLink={(port) => quickActions.onLink(port, "copy")}
               onNew={() => open({ kind: "project" })} onEdit={(project) => open({ kind: "project", project })}
               onRemove={(project) => open({ kind: "deleteProject", project })} onMember={(project) => open({ kind: "member", project })}
               onUnlink={(project, port) => { void perform(async () => { await api.membership(project.id, port, false); await refreshSnapshot(); }); }}
               onTunnel={newTunnel} onView={(project) => { setProjectId(project.id); route("tunnels"); }}/>}
             {page === "settings" && <SettingsPage key={JSON.stringify(data.settings)} t={t} lang={lang} demo={demo} initial={data.settings}
               health={tested ?? data.health} pending={pending} failure={dialog ? "" : failure} onSave={saveSettings}
-              onCheck={checkGateway} onErase={() => open({ kind: "erase" })} onDemo={toggleDemo}/>}
+              onCheck={checkGateway} onErase={() => open({ kind: "erase" })} onDemo={toggleDemo}
+              onManaged={() => { void perform(async () => {
+                if (await api.managedSignIn()) {
+                  setServiceProvider("gateway");
+                  await refreshSnapshot();
+                  route("services");
+                }
+              }); }} onTour={() => {
+                updateTour(newTour); setServiceProvider("quick"); route("services");
+              }}/>}
           </>}
     </main>
     {selected && <div className="inspector-slot">
@@ -365,6 +433,27 @@ export function App() {
       {dialog.kind === "erase" && <Confirm t={t} text={t("eraseDetails")} pending={pending} failure={failure} action={t("erase")} danger onCancel={dismiss}
         onConfirm={() => { void perform(async () => { await api.clear(); await refreshSnapshot(); setDialog(null); }); }}/>}
       {dialog.kind === "qr" && dialog.tunnel.status.publicUrl && <QRCode url={dialog.tunnel.status.publicUrl} t={t}/>}
+      {dialog.kind === "quick-qr" && <QRCode url={dialog.url} t={t}/>}
+      {dialog.kind === "quick-publish" && <form className="form dialog-form" onSubmit={(event) => {
+        event.preventDefault();
+        const port = Number(inputValue(event, "quick-port"));
+        setPending(true); setFailure("");
+        const publish = dialog.managed ? api.managedPublish(port) : api.quickStart(port);
+        void publish.then(async (id) => {
+          if (typeof id === "number") {
+            setSelectedId(id); setProjectId(null); route("tunnels");
+          } else if (tour.step >= 1 && (tour.port !== port || tour.step < 2)) updateTour({ ...newTour, step: 2, port });
+          await refreshSnapshot();
+          setDialog(null);
+        }).catch((error: unknown) => setFailure(quickMessage(String(error), port, lang) || describe(error, lang)))
+          .finally(() => setPending(false));
+      }}>
+        <p>{dialog.managed ? t("publicWarning") : q.warning}</p>
+        {failure && <Banner>{failure}</Banner>}
+        <Field label={q.port}><input name="quick-port" type="number" min={1} max={65535} required defaultValue={dialog.port || ""}/></Field>
+        <div className="dialog-actions"><Button onClick={dismiss}>{t("cancel")}</Button>
+          <Button type="submit" tone="primary" icon={Play} loading={pending}>{t("publish")}</Button></div>
+      </form>}
       {dialog.kind === "project" && <form className="form dialog-form" onSubmit={(event) => {
         event.preventDefault(); const name = inputValue(event, "project-name");
         void perform(async () => { await api.saveProject(name, dialog.project?.id ?? null); await refreshSnapshot(); setDialog(null); });
@@ -384,9 +473,9 @@ export function App() {
       {dialog.kind === "guide" && <div className="dialog-form"><p>{t("docsIntro")}</p>
         <ol className="guide-steps"><li>{t("dnsAndTLS")}</li><li>{t("registerName")}</li><li>{t("launchGateway")}</li></ol>
         <div className="dialog-actions"><Button onClick={dismiss} tone="primary">{t("close")}</Button></div></div>}
-      {dialog.kind === "palette" && <Palette t={t} lang={lang} demo={demo} configured={displayed} tunnels={data.tunnels}
+      {dialog.kind === "palette" && <Palette t={t} lang={lang} demo={demo} configured={configured || quickMode} tunnels={data.tunnels}
         services={services} projects={data.projects} onSettings={() => { route("settings"); setDialog(null); }}
-        onCreate={() => { setDialog(null); newTunnel(); }} onDemo={toggleDemo}
+        onCreate={() => { setDialog(null); if (quickMode) { route("services"); publishQuick(0); } else newTunnel(); }} onDemo={toggleDemo}
         onShowServices={() => { setDialog(null); route("services"); }}
         onStart={(item) => { route("tunnels"); setSelectedId(item.id); start(item); }}
         onStop={(item) => { setDialog(null); actions.onStop(item); }}

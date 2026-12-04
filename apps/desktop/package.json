@@ -1,6 +1,6 @@
 {
   "name": "@relay/desktop",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.25.0",
@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint src",
     "build": "pnpm typecheck && vite build",
-    "sidecar": "node scripts/sidecar.mjs",
+    "sidecar": "node scripts/sidecar.mjs && node scripts/cloudflared.mjs",
     "tauri": "tauri",
     "desktop:dev": "pnpm sidecar && tauri dev",
     "desktop:build": "pnpm sidecar && tauri build --target aarch64-apple-darwin"

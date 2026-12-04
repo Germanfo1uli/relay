@@ -16,6 +16,13 @@ const COMMANDS: &[&str] = &[
     "register_device",
     "open_local",
     "set_layout",
+    "quick_start",
+    "quick_stop",
+    "quick_check",
+    "quick_link",
+    "quick_recording",
+    "managed_sign_in",
+    "managed_publish",
 ];
 
 fn main() {
