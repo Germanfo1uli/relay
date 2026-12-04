@@ -44,6 +44,9 @@ func run(ctx context.Context, args []string) error {
 		fmt.Print(usage)
 		return nil
 	}
+	if len(args) == 1 && args[0] == "__desktop" {
+		return runDesktop(ctx, os.Stdin, os.Stdout)
+	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	machine := flags.Bool("json", false, "emit JSON (one object per event)")
 	switch args[0] {

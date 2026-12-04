@@ -1,0 +1,27 @@
+{
+  "identifier": "desktop",
+  "description": "Relay's bundled main window",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "allow-snapshot",
+    "allow-save-settings",
+    "allow-check-gateway",
+    "allow-save-tunnel",
+    "allow-prompt-token",
+    "allow-delete-tunnel",
+    "allow-start-tunnel",
+    "allow-stop-tunnel",
+    "allow-link-action",
+    "allow-local-services",
+    "allow-save-project",
+    "allow-delete-project",
+    "allow-set-membership",
+    "allow-clear-local-data",
+    "allow-register-device",
+    "allow-open-local",
+    "allow-set-layout"
+  ]
+}
