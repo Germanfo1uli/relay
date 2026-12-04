@@ -1,0 +1,43 @@
+{
+	admin off
+	auto_https disable_certs
+	http_port {$RELAY_HTTP_PORT:80}
+	https_port {$RELAY_HTTPS_PORT:443}
+	log {
+		format filter {
+			wrap json
+			request>headers delete
+			request>uri delete
+		}
+	}
+	servers {
+		protocols h1 h2
+		strict_sni_host on
+		max_header_size 32KiB
+		timeouts {
+			read_header 5s
+			idle 30s
+		}
+	}
+}
+
+(relay_gateway) {
+	bind {$RELAY_EDGE_BIND:0.0.0.0}
+	reverse_proxy {$RELAY_GATEWAY_UPSTREAM:gateway:8080} {
+		header_up X-Forwarded-Proto https
+	}
+}
+
+{$RELAY_CONTROL_HOST} {
+	tls {$RELAY_CONTROL_CERT:/tls/control.crt} {$RELAY_CONTROL_KEY:/tls/control.key} {
+		protocols tls1.3
+	}
+	import relay_gateway
+}
+
+*.{$RELAY_PUBLIC_DOMAIN} {
+	tls {$RELAY_WILDCARD_CERT:/tls/tunnels.crt} {$RELAY_WILDCARD_KEY:/tls/tunnels.key} {
+		protocols tls1.3
+	}
+	import relay_gateway
+}

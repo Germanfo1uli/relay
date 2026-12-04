@@ -1,0 +1,56 @@
+services:
+  caddy:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      RELAY_CONTROL_HOST: "${RELAY_CONTROL_HOST:?set in .env}"
+      RELAY_PUBLIC_DOMAIN: "${RELAY_PUBLIC_DOMAIN:?set in .env}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./tls:/tls:ro
+    networks:
+      edge:
+        ipv4_address: "${RELAY_CADDY_IP:-172.29.55.2}"
+    depends_on:
+      gateway:
+        condition: service_healthy
+
+  gateway:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - --listen
+      - :8080
+      - --control-host
+      - "${RELAY_CONTROL_HOST:?set in .env}"
+      - --public-domain
+      - "${RELAY_PUBLIC_DOMAIN:?set in .env}"
+      - --trusted-proxy
+      - "${RELAY_CADDY_IP:-172.29.55.2}"
+      - --devices
+      - /etc/relay/devices.json
+    volumes:
+      - ./devices.json:/etc/relay/devices.json:ro
+    networks:
+      - edge
+    healthcheck:
+      test: ["CMD", "/relay-gateway", "probe", "127.0.0.1:8080"]
+      interval: 10s
+      timeout: 2s
+      retries: 3
+      start_period: 2s
+    stop_grace_period: 15s
+
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: "${RELAY_EDGE_SUBNET:-172.29.55.0/28}"

@@ -1,0 +1,9 @@
+/bin/
+/infra/.env
+/infra/devices.json
+/infra/*.pem
+/infra/*.key
+/infra/*.crt
+.DS_Store
+/infra/tls/
+/tests/__pycache__/

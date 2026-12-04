@@ -1,0 +1,6 @@
+[
+  {
+    "tunnel": "portfolio",
+    "sha256": "<replace with the digest printed by relay token>"
+  }
+]

@@ -1,0 +1,183 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"relay.local/relay/internal/relayhttp"
+	"relay.local/relay/packages/protocol"
+	"relay.local/relay/services/gateway"
+)
+
+type device struct {
+	Tunnel string `json:"tunnel"`
+	SHA256 string `json:"sha256"`
+}
+
+func main() {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := run(ctx, os.Args[1:])
+	cancel()
+	if err != nil && !errors.Is(err, flag.ErrHelp) {
+		slog.Error("gateway stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run(ctx context.Context, args []string) error {
+	if len(args) == 2 && args[0] == "probe" {
+		return probe(ctx, args[1])
+	}
+	flags := flag.NewFlagSet("relay-gateway", flag.ContinueOnError)
+	address := flags.String("listen", "127.0.0.1:8443", "TCP listener")
+	controlHost := flags.String("control-host", "", "DNS name used by agents")
+	publicDomain := flags.String("public-domain", "", "base DNS name used by public tunnel URLs")
+	publicPort := flags.Int("public-port", 443, "public HTTPS port")
+	devices := flags.String("devices", "", "JSON file with tunnel credential digests")
+	certFile := flags.String("tls-cert", "", "TLS certificate chain PEM")
+	keyFile := flags.String("tls-key", "", "TLS private key PEM")
+	trustedProxy := flags.String("trusted-proxy", "", "exact IP of reverse proxy terminating TLS on a private network")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	directTLS := *certFile != "" && *keyFile != ""
+	partialTLS := (*certFile != "") != (*keyFile != "")
+	if flags.NArg() != 0 || partialTLS || directTLS == (*trustedProxy != "") {
+		return errors.New("configure either --tls-cert and --tls-key or --trusted-proxy")
+	}
+	var proxy netip.Addr
+	if *trustedProxy != "" {
+		var err error
+		proxy, err = netip.ParseAddr(*trustedProxy)
+		if err != nil || (!proxy.IsPrivate() && !proxy.IsLoopback()) {
+			return errors.New("trusted proxy must be a private or loopback IP")
+		}
+	}
+
+	credentials, err := loadDevices(*devices)
+	if err != nil {
+		return err
+	}
+	handler, err := gateway.New(gateway.Config{
+		ControlHost: *controlHost, PublicDomain: *publicDomain, PublicPort: *publicPort,
+		TrustedProxy: proxy, Devices: credentials,
+	})
+	if err != nil {
+		return err
+	}
+	defer handler.Close()
+
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13}
+	if directTLS {
+		cert, err := tls.LoadX509KeyPair(*certFile, *keyFile)
+		if err != nil {
+			return fmt.Errorf("load gateway TLS certificate: %w", err)
+		}
+		tlsConfig.Certificates = []tls.Certificate{cert}
+	}
+	listener, err := net.Listen("tcp", *address)
+	if err != nil {
+		return err
+	}
+	limited := relayhttp.LimitListener(listener, 512)
+	defer limited.Close()
+
+	server := &http.Server{
+		Handler:                      handler,
+		ReadHeaderTimeout:            5 * time.Second,
+		ReadTimeout:                  24 * time.Second,
+		WriteTimeout:                 40 * time.Second,
+		IdleTimeout:                  30 * time.Second,
+		MaxHeaderBytes:               protocol.MaxHeaderBytes,
+		DisableGeneralOptionsHandler: true,
+		TLSConfig:                    tlsConfig,
+	}
+	done := make(chan error, 1)
+	go func() {
+		slog.Info("gateway listening", "address", listener.Addr(), "tls", directTLS)
+		if directTLS {
+			done <- server.ServeTLS(limited, "", "")
+		} else {
+			done <- server.Serve(limited)
+		}
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		handler.BeginDrain()
+		deadline, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := server.Shutdown(deadline); err != nil {
+			slog.Warn("gateway drain deadline exceeded", "error", err)
+			_ = server.Close()
+		}
+		<-done
+		return nil
+	}
+}
+
+func loadDevices(path string) (map[string][sha256.Size]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("read device registry: %w", err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	const limit = 256 << 10
+	if !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, errors.New("device registry must be a regular JSON file up to 256 KiB")
+	}
+
+	var devices []device
+	decoder := json.NewDecoder(io.LimitReader(file, limit+1))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&devices); err != nil {
+		return nil, fmt.Errorf("decode device registry: %w", err)
+	}
+	if decoder.Decode(new(any)) != io.EOF {
+		return nil, errors.New("device registry must contain exactly one JSON array")
+	}
+	result := make(map[string][sha256.Size]byte, len(devices))
+	for _, device := range devices {
+		digest, err := hex.DecodeString(device.SHA256)
+		_, duplicate := result[device.Tunnel]
+		if err != nil || len(digest) != sha256.Size || duplicate {
+			return nil, fmt.Errorf("invalid digest or duplicate entry for %q", device.Tunnel)
+		}
+		result[device.Tunnel] = [sha256.Size]byte(digest)
+	}
+	return result, nil
+}
+
+// probe is a local listener health check for the gateway container.
+func probe(ctx context.Context, address string) error {
+	target, err := netip.ParseAddrPort(address)
+	if err != nil || !target.Addr().IsLoopback() || target.Port() == 0 {
+		return errors.New("probe requires a literal loopback IP and port")
+	}
+	dialer := net.Dialer{Timeout: time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", target.String())
+	if err != nil {
+		return err
+	}
+	return conn.Close()
+}
