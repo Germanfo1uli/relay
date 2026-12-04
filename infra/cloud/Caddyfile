@@ -1,0 +1,42 @@
+{
+	admin off
+	email {$RELAY_ACME_EMAIL}
+	log {
+		format filter {
+			wrap json
+			request>headers delete
+			request>uri delete
+		}
+	}
+	servers {
+		protocols h1 h2
+		strict_sni_host on
+		max_header_size 32KiB
+		timeouts {
+			read_header 5s
+			idle 30s
+		}
+	}
+}
+
+(relay_backend) {
+	reverse_proxy gateway:8080 {
+		header_up X-Forwarded-Proto https
+		stream_timeout 30m
+	}
+}
+
+{$RELAY_CONTROL_HOST} {
+	tls {
+		protocols tls1.3
+	}
+	import relay_backend
+}
+
+*.{$RELAY_PUBLIC_DOMAIN} {
+	tls {
+		protocols tls1.3
+		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+	}
+	import relay_backend
+}

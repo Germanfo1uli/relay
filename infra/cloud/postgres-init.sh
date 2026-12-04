@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+RELAY_BOOTSTRAP_APP_PASSWORD="$(cat /run/relay/pg-app-password)"
+export RELAY_BOOTSTRAP_APP_PASSWORD
+psql --set ON_ERROR_STOP=on --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<'SQL'
+\getenv app_password RELAY_BOOTSTRAP_APP_PASSWORD
+CREATE ROLE relay_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD :'app_password';
+ALTER DATABASE relay OWNER TO relay_app;
+REVOKE ALL ON DATABASE relay FROM PUBLIC;
+SQL

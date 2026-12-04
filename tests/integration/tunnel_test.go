@@ -31,6 +31,7 @@ import (
 
 	"relay.local/relay/packages/protocol"
 	"relay.local/relay/services/agent"
+	"relay.local/relay/services/controlplane"
 	"relay.local/relay/services/gateway"
 )
 
@@ -49,6 +50,10 @@ type harness struct {
 type connKey struct{}
 
 func newHarness(t *testing.T, tokens map[string]string) *harness {
+	return startHarness(t, tokens, nil)
+}
+
+func startHarness(t *testing.T, tokens map[string]string, cloud *controlplane.Store) *harness {
 	t.Helper()
 	cert, ca := certificate(t)
 	caFile := filepath.Join(t.TempDir(), "cert.pem")
@@ -64,6 +69,7 @@ func newHarness(t *testing.T, tokens map[string]string) *harness {
 	}
 	gate, err := gateway.New(gateway.Config{
 		ControlHost: control, PublicDomain: domain, PublicPort: port, Devices: credentials,
+		Cloud: cloud, SingleTenant: true,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {

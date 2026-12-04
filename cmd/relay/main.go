@@ -18,14 +18,22 @@ import (
 	"relay.local/relay/services/agent"
 )
 
-const usage = `Relay Phase 1
+const usage = `Relay 0.3
 
 Usage:
+  relay share PORT
+  relay list [--json]
+  relay stop PORT
+  relay inspect PORT [--json]
+  relay replay PORT /path
+  relay doctor PORT [--json]
+  relay mcp
   relay share PORT --server HTTPS_ORIGIN --name NAME [--ca-file PATH] [--json]
   relay doctor --server HTTPS_ORIGIN [--ca-file PATH] [--json]
   relay token [--json]
 
-Set RELAY_TOKEN_FILE (preferred, mode 0600) or RELAY_TOKEN for share.
+Quick Publish uses the running Relay Desktop app and asks for native confirmation.
+For self-hosted share, set RELAY_TOKEN_FILE (preferred, mode 0600) or RELAY_TOKEN.
 Press Ctrl+C or send SIGTERM to stop the foreground tunnel.
 `
 
@@ -65,6 +73,32 @@ func run(ctx context.Context, args []string) error {
 		return nil
 	case "share", "doctor":
 		return connect(ctx, args, flags, machine)
+	case "mcp":
+		if len(args) != 1 {
+			return errors.New("mcp takes no arguments")
+		}
+		return runMCP(ctx)
+	case "list", "discover":
+		if err := parseFlags(flags, args[1:]); err != nil {
+			return err
+		}
+		return workspaceCLI(ctx, args[0], 0, *machine)
+	case "inspect":
+		return inspectCLI(ctx, flags, args[1:], machine)
+	case "replay":
+		return replay(ctx, flags, args[1:], machine)
+	case "stop":
+		if len(args) < 2 {
+			return errors.New("provide a local port")
+		}
+		port, err := requiredPort(args[1])
+		if err != nil {
+			return err
+		}
+		if err := parseFlags(flags, args[2:]); err != nil {
+			return err
+		}
+		return workspaceCLI(ctx, args[0], port, *machine)
 	default:
 		return fmt.Errorf("unknown command %q; run relay help", args[0])
 	}
@@ -96,11 +130,23 @@ func connect(ctx context.Context, args []string, flags *flag.FlagSet, machine *b
 			return err
 		}
 		name = *nameFlag
+	} else if len(flagArgs) > 0 && !strings.HasPrefix(flagArgs[0], "-") {
+		var err error
+		port, err = requiredPort(flagArgs[0])
+		if err != nil {
+			return err
+		}
+		if err := parseFlags(flags, flagArgs[1:]); err != nil {
+			return err
+		}
 	} else if err := parseFlags(flags, flagArgs); err != nil {
 		return err
 	}
 
 	if args[0] == "doctor" {
+		if *server == "" {
+			return quickDoctor(ctx, port, *machine)
+		}
 		if err := agent.Doctor(ctx, *server, *ca, *loopback); err != nil {
 			if *machine {
 				_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"status": "unreachable", "detail": err.Error()})
@@ -114,6 +160,9 @@ func connect(ctx context.Context, args []string, flags *flag.FlagSet, machine *b
 		return nil
 	}
 
+	if *server == "" && name == "" && *ca == "" && !*loopback {
+		return workspaceCLI(ctx, "publish", port, *machine)
+	}
 	token, err := deviceToken()
 	if err != nil {
 		return err

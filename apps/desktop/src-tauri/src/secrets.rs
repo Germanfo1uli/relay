@@ -75,13 +75,22 @@ pub fn prompt(language: &str, name: &str) -> Result<Option<Zeroizing<String>>> {
 
     let mtm = MainThreadMarker::new().ok_or("nativeDialog")?;
     let russian = language == "ru";
+    let invitation = name == "@managed-session";
     let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str(if russian {
-        "Токен устройства"
-    } else {
-        "Device token"
+    alert.setMessageText(&NSString::from_str(match (russian, invitation) {
+        (true, true) => "Код приглашения",
+        (false, true) => "Invitation code",
+        (true, false) => "Токен устройства",
+        (false, false) => "Device token",
     }));
-    let description = if russian {
+    let description = if invitation {
+        if russian {
+            "Введите одноразовый код, полученный у владельца Gateway."
+        } else {
+            "Enter the one-time invitation from the Gateway operator."
+        }
+        .to_owned()
+    } else if russian {
         format!(
             "Введите токен Relay для туннеля «{name}». Токен будет сохранён в Связке ключей macOS."
         )

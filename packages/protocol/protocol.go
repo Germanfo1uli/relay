@@ -30,6 +30,8 @@ const (
 	MaxResponseBytes = 32 << 20
 	StreamsPerTunnel = 16
 	RequestTimeout   = 35 * time.Second
+	StreamTimeout    = 30 * time.Minute
+	MaxStreamBytes   = 64 << 20
 )
 
 var labelPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)

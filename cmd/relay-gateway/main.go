@@ -16,11 +16,13 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"relay.local/relay/internal/relayhttp"
 	"relay.local/relay/packages/protocol"
+	"relay.local/relay/services/controlplane"
 	"relay.local/relay/services/gateway"
 )
 
@@ -43,12 +45,17 @@ func run(ctx context.Context, args []string) error {
 	if len(args) == 2 && args[0] == "probe" {
 		return probe(ctx, args[1])
 	}
+	if len(args) > 0 && args[0] == "admin" {
+		return admin(ctx, args[1:])
+	}
 	flags := flag.NewFlagSet("relay-gateway", flag.ContinueOnError)
 	address := flags.String("listen", "127.0.0.1:8443", "TCP listener")
 	controlHost := flags.String("control-host", "", "DNS name used by agents")
 	publicDomain := flags.String("public-domain", "", "base DNS name used by public tunnel URLs")
 	publicPort := flags.Int("public-port", 443, "public HTTPS port")
 	devices := flags.String("devices", "", "JSON file with tunnel credential digests")
+	database := flags.String("database-dsn-file", os.Getenv("RELAY_DATABASE_DSN_FILE"), "private PostgreSQL DSN file")
+	shared := flags.Bool("shared-tenants", false, "permit multiple accounts when the tunnel domain is in the Public Suffix List")
 	certFile := flags.String("tls-cert", "", "TLS certificate chain PEM")
 	keyFile := flags.String("tls-key", "", "TLS private key PEM")
 	trustedProxy := flags.String("trusted-proxy", "", "exact IP of reverse proxy terminating TLS on a private network")
@@ -69,18 +76,45 @@ func run(ctx context.Context, args []string) error {
 		}
 	}
 
-	credentials, err := loadDevices(*devices)
-	if err != nil {
-		return err
+	if (*devices != "") == (*database != "") {
+		return errors.New("configure exactly one device registry or database")
+	}
+	var credentials map[string][sha256.Size]byte
+	var store *controlplane.Store
+	var err error
+	if *database != "" {
+		startup, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if err := controlplane.CheckDomains(*controlHost, *publicDomain, !*shared); err != nil {
+			return err
+		}
+		store, err = openRegistry(startup, *database)
+		if err != nil {
+			return err
+		}
+		defer store.Close()
+		if !*shared {
+			if err := store.CheckSingleTenant(startup); err != nil {
+				return err
+			}
+		}
+	} else {
+		credentials, err = loadDevices(*devices)
+		if err != nil {
+			return err
+		}
 	}
 	handler, err := gateway.New(gateway.Config{
 		ControlHost: *controlHost, PublicDomain: *publicDomain, PublicPort: *publicPort,
-		TrustedProxy: proxy, Devices: credentials,
+		TrustedProxy: proxy, Devices: credentials, Cloud: store, SingleTenant: !*shared,
 	})
 	if err != nil {
 		return err
 	}
 	defer handler.Close()
+	watch, cancelWatch := context.WithCancel(ctx)
+	defer cancelWatch()
+	go handler.WatchCredentials(watch)
 
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13}
 	if directTLS {
@@ -129,6 +163,66 @@ func run(ctx context.Context, args []string) error {
 		}
 		<-done
 		return nil
+	}
+}
+
+func openRegistry(ctx context.Context, path string) (*controlplane.Store, error) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 4096 || info.Mode().Perm()&0007 != 0 {
+		return nil, errors.New("database DSN must be a private regular file, up to 4 KiB")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, errors.New("database DSN file could not be read")
+	}
+	defer clear(data)
+	store, err := controlplane.Open(ctx, strings.TrimSpace(string(data)))
+	if err != nil {
+		return nil, err
+	}
+	if err := store.Migrate(ctx); err != nil {
+		store.Close()
+		return nil, errors.New("database migration failed")
+	}
+	return store, nil
+}
+
+func admin(ctx context.Context, args []string) error {
+	flags := flag.NewFlagSet("relay-gateway admin", flag.ContinueOnError)
+	database := flags.String("database-dsn-file", os.Getenv("RELAY_DATABASE_DSN_FILE"), "private PostgreSQL DSN file")
+	shared := flags.Bool("shared-tenants", false, "permit more than one account")
+	controlHost := flags.String("control-host", os.Getenv("RELAY_CONTROL_HOST"), "control DNS name")
+	publicDomain := flags.String("public-domain", os.Getenv("RELAY_PUBLIC_DOMAIN"), "publication base DNS name")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 2 || !protocol.IsLabel(flags.Arg(1)) {
+		return errors.New("usage: relay-gateway admin [flags] issue-invite ACCOUNT | block TUNNEL | revoke-sessions ACCOUNT")
+	}
+	if err := controlplane.CheckDomains(*controlHost, *publicDomain, !*shared); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	store, err := openRegistry(ctx, *database)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	switch flags.Arg(0) {
+	case "issue-invite":
+		token, err := store.Invite(ctx, flags.Arg(1), !*shared)
+		if err != nil {
+			return err
+		}
+		fmt.Println(token)
+		return nil
+	case "block":
+		return store.Revoke(ctx, 0, flags.Arg(1))
+	case "revoke-sessions":
+		return store.EndAccountSessions(ctx, flags.Arg(1))
+	default:
+		return errors.New("unknown administration command")
 	}
 }
 

@@ -22,6 +22,13 @@
     "allow-clear-local-data",
     "allow-register-device",
     "allow-open-local",
-    "allow-set-layout"
+    "allow-set-layout",
+    "allow-quick-start",
+    "allow-quick-stop",
+    "allow-quick-check",
+    "allow-quick-link",
+    "allow-quick-recording",
+    "allow-managed-sign-in",
+    "allow-managed-publish"
   ]
 }

@@ -8,6 +8,7 @@ export type Theme = "dark" | "light" | "system";
 export type Gateway = { server: string; caFile: string; resolveLoopback: boolean };
 export type Settings = {
   gateway: Gateway; theme: Theme; language: Language; paletteKey: "k" | "p";
+  managedGateway: boolean;
   keepRunning: boolean; notifications: boolean; discoverOnOpen: boolean;
 };
 export type Status = { phase: Phase; publicUrl: string | null; code: string | null; connectedAt: number | null };
@@ -20,17 +21,24 @@ export type Project = { id: number; name: string; ports: number[] };
 export type Service = { port: number; process: string; pid: number; framework: string | null; hint: "header" | "heuristic" | null };
 export type Health = { state: "unchecked" | "online" | "offline"; code: string | null; checkedAt: number | null };
 export type Activity = { tunnel: string; phase: Phase; at: number; code: string | null };
-export type Snapshot = { settings: Settings; tunnels: Tunnel[]; projects: Project[]; activity: Activity[]; health: Health; startedAt: number };
+export type QuickStatus = "connecting" | "checking" | "published" | "reconnecting" | "offline" | "error" | "stopping" | "stopped";
+export type QuickTraffic = { method: string; path: string; status: number; elapsedMs: number; atMs: number; bytes: number; diagnostic: boolean };
+export type QuickTunnel = {
+  port: number; status: QuickStatus; publicUrl: string | null; code: string | null;
+  httpStatus: number | null; traffic: QuickTraffic[]; paused: boolean; active: boolean; checks: number;
+};
+export type Snapshot = { settings: Settings; tunnels: Tunnel[]; projects: Project[]; activity: Activity[]; health: Health; startedAt: number; quick: QuickTunnel[] };
 
 export const desktop = isTauri();
 export const emptyGateway: Gateway = { server: "", caFile: "", resolveLoopback: false };
 export const defaultSettings: Settings = {
   gateway: emptyGateway, theme: "dark", language: "en", paletteKey: "k",
+  managedGateway: false,
   keepRunning: true, notifications: true, discoverOnOpen: true,
 };
 export const initialSnapshot: Snapshot = {
   settings: defaultSettings, tunnels: [], projects: [], activity: [],
-  health: { state: "unchecked", code: null, checkedAt: null }, startedAt: Date.now(),
+  health: { state: "unchecked", code: null, checkedAt: null }, startedAt: Date.now(), quick: [],
 };
 export const activePhase = (phase: Phase) => phase === "connecting" || phase === "connected" || phase === "reconnecting" || phase === "stopping";
 
@@ -49,6 +57,13 @@ export const api = {
   removeProject: (id: number) => invoke<void>("delete_project", { id }),
   membership: (id: number, port: number, add: boolean) => invoke<void>("set_membership", { id, port, add }),
   clear: () => invoke<void>("clear_local_data", { consent: true }),
+  quickStart: (port: number) => invoke<void>("quick_start", { port, consent: true }),
+  quickStop: (port: number) => invoke<void>("quick_stop", { port }),
+  quickCheck: (port: number) => invoke<void>("quick_check", { port }),
+  quickLink: (port: number, action: "copy" | "open") => invoke<void>("quick_link", { port, action }),
+  quickRecording: (port: number, action: "clear" | "pause" | "resume") => invoke<void>("quick_recording", { port, action }),
+  managedSignIn: () => invoke<boolean>("managed_sign_in"),
+  managedPublish: (port: number) => invoke<number>("managed_publish", { port, consent: true }),
   subscribe: (onChange: () => void) => listen("relay-changed", onChange),
 };
 

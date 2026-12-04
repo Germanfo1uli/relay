@@ -24,6 +24,7 @@ import (
 
 	"relay.local/relay/internal/relayhttp"
 	"relay.local/relay/packages/protocol"
+	"relay.local/relay/services/controlplane"
 )
 
 const maxPublicRequests = 256
@@ -34,6 +35,8 @@ type Config struct {
 	PublicPort   int
 	TrustedProxy netip.Addr
 	Devices      map[string][sha256.Size]byte
+	Cloud        *controlplane.Store
+	SingleTenant bool
 	Logger       *slog.Logger
 }
 
@@ -46,12 +49,15 @@ type Gateway struct {
 	authTokens float64
 	lastAuth   time.Time
 	public     chan struct{}
+	cloud      *controlplane.API
 }
 
 type tunnel struct {
 	session  *yamux.Session
 	proxy    *httputil.ReverseProxy
 	requests chan struct{}
+	budget   float64
+	refill   time.Time
 }
 
 func New(config Config) (*Gateway, error) {
@@ -64,8 +70,16 @@ func New(config Config) (*Gateway, error) {
 	if config.PublicPort < 1 || config.PublicPort > 65535 {
 		return nil, errors.New("public port must be in 1–65535")
 	}
-	if len(config.Devices) == 0 || len(config.Devices) > 1024 {
+	if config.Cloud == nil && (len(config.Devices) == 0 || len(config.Devices) > 1024) {
 		return nil, errors.New("configure between 1 and 1024 tunnel credentials")
+	}
+	if config.Cloud != nil {
+		if len(config.Devices) != 0 || len(config.PublicDomain) > 215 {
+			return nil, errors.New("managed credentials require a separate gateway and a shorter publication domain")
+		}
+		if err := controlplane.CheckDomains(config.ControlHost, config.PublicDomain, config.SingleTenant); err != nil {
+			return nil, err
+		}
 	}
 	owned := make(map[string][sha256.Size]byte, len(config.Devices))
 	digests := make(map[[sha256.Size]byte]bool, len(config.Devices))
@@ -81,10 +95,17 @@ func New(config Config) (*Gateway, error) {
 	if config.Logger == nil {
 		config.Logger = slog.Default()
 	}
-	return &Gateway{
+	gateway := &Gateway{
 		config: config, slots: make(map[string]*tunnel),
 		public: make(chan struct{}, maxPublicRequests), authTokens: 128, lastAuth: time.Now(),
-	}, nil
+	}
+	if config.Cloud != nil {
+		gateway.cloud = &controlplane.API{Store: config.Cloud,
+			PublicURL: func(name string) string { return "https://" + gateway.authority(name+"."+config.PublicDomain) },
+			Active:    gateway.active, Disconnect: gateway.disconnect,
+		}
+	}
+	return gateway, nil
 }
 
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -131,10 +152,17 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		busy(w)
 		return
 	}
+	if g.cloud != nil && !g.allowPublic(slot) {
+		busy(w)
+		return
+	}
+	if g.cloud != nil && !g.authorizePublic(w, r, name) {
+		return
+	}
 	if !relayhttp.Prepare(w, r) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), protocol.RequestTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), relayhttp.Timeout(w, r))
 	defer cancel()
 	slot.proxy.ServeHTTP(w, r.WithContext(ctx))
 }
@@ -165,11 +193,17 @@ func (g *Gateway) requestHost(r *http.Request) (string, bool) {
 
 func (g *Gateway) control(w http.ResponseWriter, r *http.Request) {
 	switch {
+	case g.cloud != nil && strings.HasPrefix(r.URL.Path, controlplane.Prefix):
+		if !g.allowAuth() {
+			busy(w)
+			return
+		}
+		g.cloud.ServeHTTP(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == protocol.HealthPath:
 		g.mu.Lock()
 		draining := g.draining
 		g.mu.Unlock()
-		if draining {
+		if draining || (g.cloud != nil && !g.cloudReady(r.Context())) {
 			http.Error(w, "gateway shutting down", http.StatusServiceUnavailable)
 			return
 		}
@@ -193,20 +227,27 @@ func (g *Gateway) attach(w http.ResponseWriter, r *http.Request) {
 	}
 	name := r.Header.Get(protocol.TunnelHeader)
 	token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	expected, exists := g.config.Devices[name]
+	if len(r.Header.Values(protocol.TunnelHeader)) != 1 || len(r.Header.Values("Authorization")) != 1 ||
+		!bearer || !protocol.IsToken(token) || !protocol.IsLabel(name) {
+		invalidCredential(w)
+		return
+	}
+	expected, exists, err := g.credential(r.Context(), name)
+	if err != nil {
+		http.Error(w, "credential store unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	actual := protocol.TokenDigest(token)
 	digestMatches := subtle.ConstantTimeCompare(expected[:], actual[:]) == 1
-	if len(r.Header.Values(protocol.TunnelHeader)) != 1 || len(r.Header.Values("Authorization")) != 1 ||
-		!bearer || !protocol.IsToken(token) || !digestMatches || !exists {
-		w.Header().Set("WWW-Authenticate", "Bearer")
-		http.Error(w, "invalid tunnel credentials", http.StatusUnauthorized)
+	if !digestMatches || !exists {
+		invalidCredential(w)
 		return
 	}
 	if r.Header.Get("Sec-WebSocket-Protocol") != protocol.Subprotocol {
 		http.Error(w, "unsupported tunnel protocol", http.StatusBadRequest)
 		return
 	}
-	slot := &tunnel{requests: make(chan struct{}, protocol.StreamsPerTunnel)}
+	slot := &tunnel{requests: make(chan struct{}, protocol.StreamsPerTunnel), budget: 64, refill: time.Now()}
 	g.mu.Lock()
 	switch {
 	case g.draining:
@@ -216,6 +257,10 @@ func (g *Gateway) attach(w http.ResponseWriter, r *http.Request) {
 	case g.slots[name] != nil:
 		g.mu.Unlock()
 		http.Error(w, "tunnel already connected", http.StatusConflict)
+		return
+	case len(g.slots) >= 1024:
+		g.mu.Unlock()
+		busy(w)
 		return
 	default:
 		g.slots[name] = slot
@@ -263,6 +308,13 @@ func (g *Gateway) attach(w http.ResponseWriter, r *http.Request) {
 		request.SetURL(&url.URL{Scheme: "http", Host: "relay.internal"})
 		request.Out.Host = authority
 	})
+	if g.cloud != nil {
+		modify := proxy.ModifyResponse
+		proxy.ModifyResponse = func(response *http.Response) error {
+			response.Header.Set("Cache-Control", "private, no-store")
+			return modify(response)
+		}
+	}
 
 	g.mu.Lock()
 	if g.draining {
@@ -271,6 +323,12 @@ func (g *Gateway) attach(w http.ResponseWriter, r *http.Request) {
 	}
 	slot.session, slot.proxy = session, proxy
 	g.mu.Unlock()
+	if g.cloud != nil {
+		recheck, authorized, err := g.credential(context.Background(), name)
+		if err != nil || !authorized || subtle.ConstantTimeCompare(recheck[:], actual[:]) != 1 {
+			return
+		}
+	}
 	_ = readyStream.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	if _, err := io.WriteString(readyStream, protocol.ReadyFrame); err != nil {
 		return

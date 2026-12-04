@@ -5,7 +5,7 @@ import {
   KeyRound, Link2, MoreHorizontal, PencilLine, Plus, QrCode, RadioTower, RefreshCw, ScanLine, Search, Terminal, X, Zap,
 } from "lucide-react";
 import { activePhase } from "./api";
-import type { Language, Project, Service, Snapshot, Tunnel } from "./api";
+import type { Language, Project, QuickTunnel, Service, Snapshot, Tunnel } from "./api";
 import { design } from "./design";
 import { describe } from "./i18n";
 import type { T } from "./i18n";
@@ -133,8 +133,9 @@ function TechIcon({ service }: { service: Service }) {
   return <Terminal size={17}/>;
 }
 
-export function ServicesPage({ t, lang, demo, services, pending, failure, scanEnabled, onRefresh, actions }:
-  Common & { services: Service[]; pending: boolean; failure: string; scanEnabled: boolean; onRefresh: () => void; actions: TunnelActions }) {
+export function ServicesPage({ t, lang, demo, services, pending, failure, scanEnabled, onRefresh, actions, quickPort, activePorts, lead, tail }:
+  Common & { services: Service[]; pending: boolean; failure: string; scanEnabled: boolean; onRefresh: () => void; actions: TunnelActions;
+    quickPort?: number; activePorts: number[]; lead?: React.ReactNode; tail?: React.ReactNode }) {
   const d = design(lang);
   const [query, setQuery] = useState("");
   const term = query.trim().toLocaleLowerCase(lang);
@@ -144,6 +145,7 @@ export function ServicesPage({ t, lang, demo, services, pending, failure, scanEn
       <IconButton icon={RefreshCw} label={t("refresh")} disabled={demo || pending} onClick={onRefresh}/>
       <Button icon={Plus} onClick={() => actions.onNew()} disabled={demo}>{t("manualPort")}</Button>
     </>}/>
+    {lead}
     <div className="work-tools"><label className="search-field"><Search size={15}/><input aria-label={t("sortPort")} placeholder={t("sortPort")}
       value={query} onChange={(event) => setQuery(event.target.value)}/></label>
       <span className="scan-note"><ScanLine size={14}/>{t("local")}</span>
@@ -159,16 +161,19 @@ export function ServicesPage({ t, lang, demo, services, pending, failure, scanEn
           <code>127.0.0.1:{service.port}</code>
           <span className="service-state"><Badge state="online">{d.reachable}</Badge></span>
           <IconButton icon={ArrowUpRight} label={d.browseLocal} onClick={() => actions.onLocal(service.port)} disabled={demo}/>
-          <Button tone="ghost" icon={Plus} onClick={() => actions.onNew(service.port)} disabled={demo}>{t("publish")}</Button>
+          <Button className={quickPort === service.port ? "quick-focus" : ""} tone={quickPort === service.port ? "primary" : "ghost"}
+            icon={Plus} onClick={() => actions.onNew(service.port)} disabled={demo || activePorts.includes(service.port)}>{t("publish")}</Button>
         </div>,
       )}</div> : <div className="lined-empty"><Empty icon={Terminal} title={term ? t("noMatches") : t(scanEnabled ? "noServices" : "noScan")}
         description={term ? undefined : t(scanEnabled ? "noServicesDesc" : "noScanDesc")}
         action={!term && <Button icon={ScanLine} disabled={demo} onClick={onRefresh}>{t("discoverNow")}</Button>}/></div>}
+    {tail}
   </>;
 }
 
-export function ProjectsPage({ t, lang, demo, projects, services, tunnels, onNew, onEdit, onRemove, onMember, onUnlink, onTunnel, onView }:
+export function ProjectsPage({ t, lang, demo, projects, services, tunnels, quick, onQuickLink, onNew, onEdit, onRemove, onMember, onUnlink, onTunnel, onView }:
   Common & { projects: Project[]; services: Service[]; tunnels: Tunnel[]; onNew: () => void; onEdit: (project: Project) => void;
+    quick: QuickTunnel[]; onQuickLink: (port: number) => void;
     onRemove: (project: Project) => void; onMember: (project: Project) => void; onUnlink: (project: Project, port: number) => void;
     onTunnel: (port: number, project: number) => void; onView: (project: Project) => void }) {
   const [selection, setSelection] = useState<number>();
@@ -185,11 +190,15 @@ export function ProjectsPage({ t, lang, demo, projects, services, tunnels, onNew
           <div className="project-ops"><IconButton icon={PencilLine} label={t("edit")} onClick={() => onEdit(project)} disabled={demo}/></div>
         </header>
         <div className="project-service-header"><strong>{t("savedServices")}</strong><Button icon={Plus} tone="ghost" onClick={() => onMember(project)} disabled={demo}>{t("addService")}</Button></div>
-        {project.ports.map((port) => <div className="project-service" key={port}>
+        {project.ports.map((port) => {
+          const publication = quick.find((row) => row.port === port);
+          return <div className="project-service" key={port}>
           <span className="row-icon"><Code2 size={15}/></span><div><strong>{services.find((service) => service.port === port)?.framework ?? `localhost:${port}`}</strong><small className="mono">127.0.0.1:{port}</small></div>
-          <IconButton icon={Plus} label={t("newTunnel")} disabled={demo} onClick={() => onTunnel(port, project.id)}/>
+          {publication?.publicUrl
+            ? <IconButton icon={Copy} label={t("copy")} onClick={() => onQuickLink(port)}/>
+            : <IconButton icon={Plus} label={t("newTunnel")} disabled={demo || publication?.active} onClick={() => onTunnel(port, project.id)}/>}
           <IconButton icon={X} label={t("removeService")} disabled={demo} onClick={() => onUnlink(project, port)}/>
-        </div>)}
+        </div>;})}
         {!project.ports.length && <div className="quiet">{t("noProjectServices")}</div>}
         <footer><Button tone="ghost" onClick={() => onRemove(project)} disabled={demo}>{t("remove")}</Button></footer>
       </section>
