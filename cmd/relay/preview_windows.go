@@ -61,9 +61,14 @@ func runPreviewProcess(ctx context.Context, process *exec.Cmd) error {
 		_ = process.Wait()
 		return err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = windows.TerminateJobObject(job, 1) })
+	terminated := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(terminated)
+		_ = windows.TerminateJobObject(job, 1)
+	})
 	waitErr := process.Wait()
-	if !stop() && ctx.Err() != nil {
+	if !stop() {
+		<-terminated
 		return ctx.Err()
 	}
 	return waitErr
