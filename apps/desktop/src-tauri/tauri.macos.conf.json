@@ -1,0 +1,18 @@
+{
+  "app": {
+    "windows": [{
+      "label": "main",
+      "title": "Relay",
+      "width": 1180,
+      "height": 780,
+      "visible": false,
+      "minWidth": 670,
+      "minHeight": 470,
+      "center": true,
+      "titleBarStyle": "Overlay",
+      "hiddenTitle": true,
+      "trafficLightPosition": { "x": 17, "y": 17 },
+      "backgroundColor": "#101113"
+    }]
+  }
+}

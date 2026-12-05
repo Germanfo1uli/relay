@@ -29,20 +29,25 @@ pub struct Launched {
 
 fn binary(name: &str, missing: &'static str) -> Result<PathBuf> {
     let executable = std::env::current_exe().map_err(|_| "agentMissing")?;
-    let bundled = executable.with_file_name(name);
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let bundled = executable.with_file_name(format!("{name}{suffix}"));
     if bundled.is_file() {
         return Ok(bundled);
     }
     #[cfg(debug_assertions)]
     {
-        let triple = if cfg!(target_arch = "aarch64") {
+        let triple = if cfg!(all(windows, target_arch = "aarch64")) {
+            "aarch64-pc-windows-msvc"
+        } else if cfg!(windows) {
+            "x86_64-pc-windows-msvc"
+        } else if cfg!(target_arch = "aarch64") {
             "aarch64-apple-darwin"
         } else {
             "x86_64-apple-darwin"
         };
         let local = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("binaries")
-            .join(format!("{name}-{triple}"));
+            .join(format!("{name}-{triple}{suffix}"));
         if local.is_file() {
             return Ok(local);
         }
@@ -51,7 +56,13 @@ fn binary(name: &str, missing: &'static str) -> Result<PathBuf> {
 }
 
 fn launch(handshake: &Handshake<'_>) -> Result<Launched> {
-    let mut child = Command::new(binary("relay-agent", "agentMissing")?)
+    let mut command = Command::new(binary("relay-agent", "agentMissing")?);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command
         .arg("__desktop")
         .env_remove("RELAY_TOKEN")
         .env_remove("RELAY_TOKEN_FILE")

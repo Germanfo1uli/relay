@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"relay.local/relay/internal/relayhttp"
@@ -38,14 +37,13 @@ type QuickProvider struct {
 
 func (p QuickProvider) Version(ctx context.Context) error {
 	name := filepath.Base(p.Binary)
-	if !filepath.IsAbs(p.Binary) || (name != "cloudflared" &&
-		name != "cloudflared-aarch64-apple-darwin" && name != "cloudflared-x86_64-apple-darwin") {
+	if !filepath.IsAbs(p.Binary) || !validCloudflaredName(name) {
 		return errors.New("quickMissing")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, p.Binary, "--version")
-	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	configureCloudflared(cmd, "")
 	output, err := cmd.Output()
 	if err != nil {
 		return errors.New("quickMissing")
@@ -95,8 +93,7 @@ func (p QuickProvider) Run(ctx context.Context, checks <-chan struct{}, emit fun
 		"--protocol", "auto", "--retries", "2", "--metrics", "127.0.0.1:0", "--grace-period", "1s",
 		"--url", "http://"+bridge.listener.Addr().String())
 	cmd.Dir = dir
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "TMPDIR=" + dir}
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	configureCloudflared(cmd, dir)
 	cmd.WaitDelay = 2 * time.Second
 
 	addresses := make(chan string, 1)

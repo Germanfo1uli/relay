@@ -3,13 +3,15 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"syscall"
 )
 
-func configurePreviewProcess(process *exec.Cmd) {
+func previewCommand(ctx context.Context, executable string, args []string) (*exec.Cmd, error) {
+	process := exec.CommandContext(ctx, executable, args...)
 	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	process.Cancel = func() error {
 		err := syscall.Kill(-process.Process.Pid, syscall.SIGKILL)
@@ -18,4 +20,7 @@ func configurePreviewProcess(process *exec.Cmd) {
 		}
 		return err
 	}
+	return process, nil
 }
+
+func runPreviewProcess(_ context.Context, process *exec.Cmd) error { return process.Run() }

@@ -5,7 +5,7 @@ mod control;
 mod discovery;
 mod model;
 mod process;
-#[cfg(feature = "qa-capture")]
+#[cfg(all(target_os = "macos", feature = "qa-capture"))]
 mod qa_capture;
 mod quick;
 mod secrets;
@@ -200,7 +200,7 @@ async fn native_token(
     language: String,
     name: String,
 ) -> Result<Option<Zeroizing<String>>> {
-    #[cfg(feature = "qa-capture")]
+    #[cfg(all(target_os = "macos", feature = "qa-capture"))]
     {
         let server = app
             .state::<Desktop>()
@@ -738,7 +738,6 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
-            use std::os::unix::fs::PermissionsExt;
             let path = match std::env::var_os("RELAY_TEST_PROFILE") {
                 Some(base) if std::path::Path::new(&base).is_absolute() => {
                     std::path::Path::new(&base).join("relay-desktop-test")
@@ -746,7 +745,11 @@ fn main() {
                 _ => app.path().app_data_dir()?,
             };
             std::fs::create_dir_all(&path)?;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+            }
             let store = Store::open(&path.join("relay.sqlite3")).map_err(std::io::Error::other)?;
             let settings = store.settings().map_err(std::io::Error::other)?;
             let russian = settings.language == "ru";
@@ -760,15 +763,20 @@ fn main() {
                 quitting: false,
             })));
             control::start(app.handle(), &path)?;
-            TrayIconBuilder::with_id("relay")
-                .icon_templated(tauri::image::Image::from_bytes(include_bytes!(
-                    "../icons/tray.png"
-                ))?)
-                .tooltip("Relay")
+            let tray = TrayIconBuilder::with_id("relay");
+            #[cfg(target_os = "macos")]
+            let tray = tray.icon_templated(tauri::image::Image::from_bytes(include_bytes!(
+                "../icons/tray.png"
+            ))?);
+            #[cfg(windows)]
+            let tray = tray.icon(tauri::image::Image::from_bytes(include_bytes!(
+                "../icons/32x32.png"
+            ))?);
+            tray.tooltip("Relay")
                 .menu(&tray_menu(app.handle(), russian)?)
                 .on_menu_event(|app, event| tray_action(app, event.id().as_ref()))
                 .build(app)?;
-            #[cfg(feature = "qa-capture")]
+            #[cfg(all(target_os = "macos", feature = "qa-capture"))]
             qa_capture::setup(app)?;
             if let Some(window) = app.get_webview_window("main") {
                 set_layout(window.clone(), false).map_err(std::io::Error::other)?;

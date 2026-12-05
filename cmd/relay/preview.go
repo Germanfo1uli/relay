@@ -202,10 +202,12 @@ func previewCLI(ctx context.Context, args []string) error {
 }
 
 func previewProcess(ctx context.Context, dir, executable string, args ...string) error {
-	process := exec.CommandContext(ctx, executable, args...)
+	process, err := previewCommand(ctx, executable, args)
+	if err != nil {
+		return err
+	}
 	process.Dir = dir
 	process.Stdout, process.Stderr = os.Stdout, os.Stderr
 	process.WaitDelay = 4 * time.Second
-	configurePreviewProcess(process)
-	return process.Run()
+	return runPreviewProcess(ctx, process)
 }

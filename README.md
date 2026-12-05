@@ -1,6 +1,6 @@
 # Relay
 
-**Relay 0.4**. Инструкция по Live Hosting, Optimized Preview и локальному Permanent Hosting находится в [HOSTING.md](HOSTING.md).
+[Relay для Windows](WINDOWS.md) · **Relay 0.4**. Инструкция по Live Hosting, Optimized Preview и локальному Permanent Hosting находится в [HOSTING.md](HOSTING.md).
 
 Relay публикует явно выбранный HTTP-сервис с loopback. В Relay Desktop 0.3 начните с **Локальные сервисы → Опубликовать**. Быстрая публикация использует Cloudflare Quick Tunnel и выдаёт временную ссылку после проверки ответа вашего сайта.
 

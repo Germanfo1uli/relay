@@ -2,14 +2,9 @@ package providers
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
-	"encoding/base64"
 	"errors"
 	"net/url"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -49,34 +44,6 @@ func (e sshEndpoint) accepts(value string) bool {
 	return false
 }
 
-func (e sshEndpoint) key(ctx context.Context) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 7*time.Second)
-	defer cancel()
-	output, err := exec.CommandContext(ctx, "/usr/bin/ssh-keyscan", "-T", "5", "-t", e.keyType, "-p", e.port, e.host).Output()
-	if err != nil && len(output) == 0 {
-		return nil, errors.New("sshUnavailable")
-	}
-	host := e.host
-	if e.port != "22" {
-		host = "[" + host + "]:" + e.port
-	}
-	for _, line := range strings.Split(string(output), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) != 3 || (e.keyType == "ed25519" && fields[1] != "ssh-ed25519") || (e.keyType == "rsa" && fields[1] != "ssh-rsa") {
-			continue
-		}
-		key, err := base64.StdEncoding.DecodeString(fields[2])
-		if err != nil {
-			continue
-		}
-		digest := sha256.Sum256(key)
-		if base64.RawStdEncoding.EncodeToString(digest[:]) == e.fingerprint {
-			return []byte(host + " " + fields[1] + " " + fields[2] + "\n"), nil
-		}
-	}
-	return nil, errors.New("sshHostKey")
-}
-
 type Availability struct {
 	ID   string `json:"id"`
 	Code string `json:"code,omitempty"`
@@ -90,7 +57,7 @@ func Preflight(ctx context.Context) []Availability {
 		tasks.Go(func() {
 			results[i].ID = id
 			if e, ok := sshEndpoints[id]; ok {
-				if _, err := e.key(ctx); err != nil {
+				if err := e.preflight(ctx); err != nil {
 					results[i].Code = err.Error()
 				}
 				return
@@ -125,19 +92,6 @@ func (p SSHProvider) Run(ctx context.Context, checks <-chan struct{}, emit func(
 		return errors.New("localUnavailable")
 	}
 	emit(Event{Status: "connecting"})
-	key, err := e.key(ctx)
-	if err != nil {
-		return err
-	}
-	dir, err := os.MkdirTemp("", "relay-ssh-")
-	if err != nil {
-		return errors.New("quickStart")
-	}
-	defer os.RemoveAll(dir)
-	known := filepath.Join(dir, "known_hosts")
-	if err = os.WriteFile(known, key, 0600); err != nil {
-		return errors.New("quickStart")
-	}
 	secret, _, err := protocol.NewToken()
 	if err != nil {
 		return errors.New("quickStart")
@@ -154,33 +108,12 @@ func (p SSHProvider) Run(ctx context.Context, checks <-chan struct{}, emit func(
 	}
 	defer bridge.close()
 	bridge.capture.Store(!p.NoInspector)
-	address := bridge.listener.Addr().String()
-	args := []string{"-F", "/dev/null", "-T", "-p", e.port,
-		"-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + known, "-o", "GlobalKnownHostsFile=/dev/null",
-		"-o", "HostKeyAlgorithms=" + e.hostAlgorithms(), "-o", "ExitOnForwardFailure=yes",
-		"-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=2",
-		"-o", "IdentityFile=none", "-o", "IdentityAgent=none", "-o", "ForwardAgent=no"}
-	if p.ID == "pinggy" {
-		args = append(args, "-o", "PreferredAuthentications=password", "-o", "NumberOfPasswordPrompts=1")
-	} else {
-		args = append(args, "-o", "BatchMode=yes")
-	}
-	args = append(args, "-R", e.forward+":"+address, e.user+"@"+e.host)
-	cmd := exec.CommandContext(session, "/usr/bin/ssh", args...)
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "SSH_ASKPASS=/usr/bin/true", "SSH_ASKPASS_REQUIRE=force"}
 	tunnelURLs := make(chan string, 2)
 	logs := &providerOutput{ctx: session, addresses: tunnelURLs, pattern: sshURL, accepts: e.accepts, rotating: true}
-	cmd.Stdout, cmd.Stderr = logs, logs
-	input, err := cmd.StdinPipe()
+	exited, err := e.start(session, bridge.listener.Addr().String(), logs)
 	if err != nil {
-		return errors.New("quickStart")
+		return err
 	}
-	defer input.Close()
-	if cmd.Start() != nil {
-		return errors.New("quickStart")
-	}
-	exited := make(chan struct{})
-	go func() { _ = cmd.Wait(); close(exited) }()
 	defer func() { cancel(); <-exited }()
 	startup := time.NewTimer(30 * time.Second)
 	defer startup.Stop()

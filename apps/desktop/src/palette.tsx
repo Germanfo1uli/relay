@@ -1,3 +1,4 @@
+import { shortcutModifier } from "./platform";
 import { useState } from "react";
 import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, Command, Copy, FlaskConical, FolderClosed, Play, Plus, Search, Settings2, Square, Terminal } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -18,7 +19,7 @@ export function Palette({ t, lang, demo, configured, tunnels, services, projects
   const [selected, setSelected] = useState(0);
   const needle = query.trim().toLocaleLowerCase(lang);
   const commands: Entry[] = [
-    ...(configured && !demo ? [{ id: "create", label: t("newTunnel"), group: d.commandsGroup, icon: Plus, action: onCreate, hotkey: "⌘ N" }] : []),
+    ...(configured && !demo ? [{ id: "create", label: t("newTunnel"), group: d.commandsGroup, icon: Plus, action: onCreate, hotkey: `${shortcutModifier} N` }] : []),
     { id: "settings", label: t("openSettings"), group: d.commandsGroup, icon: Settings2, action: onSettings },
     { id: "services", label: t("services"), group: d.commandsGroup, icon: Terminal, action: onShowServices },
     { id: "demo", label: t(demo ? "exitDemo" : "exploreDemo"), group: d.commandsGroup, icon: FlaskConical, action: onDemo },

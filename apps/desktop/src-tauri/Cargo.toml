@@ -24,6 +24,15 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSA
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSGeometry", "NSString"] }
 security-framework = "=3.7.0"
 
+[target.'cfg(windows)'.dependencies]
+getrandom = "=0.4.3"
+tokio = { version = "=1.54.1", features = ["net", "io-util", "time"] }
+windows-sys = { version = "=0.61.2", features = [
+  "Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock",
+  "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials",
+  "Win32_System_Diagnostics_ToolHelp", "Win32_UI_WindowsAndMessaging",
+] }
+
 [profile.release]
 strip = true
 lto = "thin"
