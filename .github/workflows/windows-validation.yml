@@ -1,0 +1,37 @@
+name: Verify the built Windows installer
+on:
+  push:
+    branches: [windows-validation]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '26'
+      - name: Download the exact packaged installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 47522795262 --name relay-windows-x64 --dir installer
+      - name: Verify native window and CLI without Chrome debugging
+        shell: pwsh
+        run: |
+          $item = Get-ChildItem installer -Filter '*-setup.exe'
+          $install = Join-Path $env:RUNNER_TEMP 'relay-windows-test'
+          $r = Start-Process -FilePath $item.FullName -ArgumentList @('/S', "/D=$install") -PassThru -Wait
+          if ($r.ExitCode) { throw "NSIS returned $($r.ExitCode)" }
+          node tests/desktop-windows.mjs $install "$env:RUNNER_TEMP/relay-evidence"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: relay-windows-ui-verification
+          path: ${{ runner.temp }}/relay-evidence
+          if-no-files-found: warn
