@@ -76,7 +76,13 @@ func (e sshEndpoint) start(ctx context.Context, address string, logs *providerOu
 			return
 		}
 		defer shell.Close()
-		shell.Stdout, shell.Stderr = logs, logs
+		// Streams are copied concurrently by x/crypto/ssh. Feed each parser
+		// only complete lines from its own stream.
+		shell.Stdout = logs
+		shell.Stderr = &providerOutput{
+			ctx: ctx, addresses: logs.addresses, pattern: logs.pattern,
+			accepts: logs.accepts, rotating: true,
+		}
 		if err := shell.Shell(); err != nil {
 			return
 		}
