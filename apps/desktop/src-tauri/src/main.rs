@@ -324,6 +324,34 @@ fn set_layout(window: tauri::WebviewWindow, compact: bool) -> Result<()> {
     } else {
         (1160.0, 750.0)
     };
+    #[cfg(windows)]
+    if let Some(monitor) = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())
+    {
+        let area = monitor.work_area();
+        let scale = monitor.scale_factor();
+        let outer = window.outer_size().map_err(|_| "desktopState")?;
+        let inner = window.inner_size().map_err(|_| "desktopState")?;
+        let frame_width = outer.width.saturating_sub(inner.width);
+        let frame_height = outer.height.saturating_sub(inner.height);
+        let margin = (8.0 * scale).ceil() as u32;
+        let width = ((width * scale).round() as u32)
+            .min(area.size.width.saturating_sub(frame_width + margin * 2));
+        let height = ((height * scale).round() as u32)
+            .min(area.size.height.saturating_sub(frame_height + margin * 2));
+        window
+            .set_size(tauri::PhysicalSize::new(width, height))
+            .map_err(|_| "desktopState")?;
+        return window
+            .set_position(tauri::PhysicalPosition::new(
+                area.position.x + area.size.width.saturating_sub(width + frame_width) as i32 / 2,
+                area.position.y + area.size.height.saturating_sub(height + frame_height) as i32 / 2,
+            ))
+            .map_err(|_| "desktopState");
+    }
     window
         .set_size(tauri::LogicalSize::new(width, height))
         .map_err(|_| "desktopState")?;

@@ -19,9 +19,18 @@ pub(super) fn listeners() -> Result<BTreeMap<u16, Service>> {
         let port = u16::from_be(network_port as u16);
         let process = names.get(&pid).map(String::as_str).unwrap_or("HTTP");
         if port == 0
+            || pid <= 4
             || matches!(
-                process,
-                "relay-desktop" | "relay-agent" | "relay-gateway" | "cloudflared"
+                process.to_ascii_lowercase().as_str(),
+                "system"
+                    | "svchost"
+                    | "services"
+                    | "lsass"
+                    | "wininit"
+                    | "relay-desktop"
+                    | "relay-agent"
+                    | "relay-gateway"
+                    | "cloudflared"
             )
         {
             return;
