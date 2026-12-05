@@ -1,6 +1,7 @@
 use crate::{Desktop, discovery, quick, show};
 use serde::Deserialize;
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::fs::OpenOptions;
 #[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Write};
@@ -8,6 +9,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
 use std::path::Path;
 use std::sync::mpsc;
 #[cfg(unix)]

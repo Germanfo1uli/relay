@@ -828,6 +828,7 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("initialize Relay");
     app.run(|app, event| match event {
+        #[cfg(target_os = "macos")]
         RunEvent::Reopen {
             has_visible_windows: false,
             ..
