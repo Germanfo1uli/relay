@@ -24,13 +24,13 @@ export function quickText(lang: Language) {
     query: "Поиск по методу, пути или статусу", noTraffic: "Откройте ссылку, чтобы здесь появился запрос.",
     clear: "Очистить", pause: "Пауза", resume: "Продолжить", diagnostic: "Проверка Relay",
     tour: "Как опубликовать сайт", skip: "Пропустить", back: "Назад", next: "Продолжить", finish: "Готово",
-    intro: "Relay даёт временную ссылку на сайт, который работает на вашем Mac.",
+    intro: "Relay даёт временную ссылку на сайт, который работает на вашем компьютере.",
     find: "Запустите проект и обновите список. Если сайт уже запущен, выберите его ниже.",
     publish: "Нажмите «Опубликовать» у выбранного сайта. Relay проверит, что тот отвечает по HTTPS.",
     copy: "Скопируйте рабочую ссылку. Её можно отправить человеку в другой сети.",
     check: "Откройте ссылку в браузере или нажмите «Проверить сайт».",
     inspect: "В запросах видны метод, путь, статус и время ответа локального приложения.",
-    finishNote: "Остановите публикацию, чтобы закрыть доступ. Пока ссылка нужна, оставьте Mac и сайт включёнными.",
+    finishNote: "Остановите публикацию, чтобы закрыть доступ. Пока ссылка нужна, оставьте компьютер и сайт включёнными.",
   } : {
     title: "Quick Publish", selfHosted: "Your Gateway", provider: "Cloudflare · localhost.run · Pinggy",
     managedConnect: "Sign in with invitation", managedConnected: "Renew invitation sign-in",
@@ -50,13 +50,13 @@ export function quickText(lang: Language) {
     query: "Find a method, path or status", noTraffic: "Open the public link to see a request here.",
     clear: "Clear", pause: "Pause", resume: "Resume", diagnostic: "Relay check",
     tour: "Publish your first site", skip: "Skip", back: "Back", next: "Continue", finish: "Done",
-    intro: "Relay gives you a temporary link to a site running on your Mac.",
+    intro: "Relay gives you a temporary link to a site running on your computer.",
     find: "Start your project and refresh the list. If the site is already running, select it below.",
     publish: "Click Publish next to the selected site. Relay will check that the site responds over HTTPS.",
     copy: "Copy your working link. You can send it to someone on another network.",
     check: "Open the link in your browser or click Check website.",
     inspect: "Website requests show the method, path, status and response time of your local app.",
-    finishNote: "Stop publishing to close access. Keep your Mac and site on for as long as you need the link.",
+    finishNote: "Stop publishing to close access. Keep your computer and site on for as long as you need the link.",
   };
 }
 

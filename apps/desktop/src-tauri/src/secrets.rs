@@ -1,4 +1,5 @@
 use crate::model::Result;
+#[cfg(target_os = "macos")]
 use zeroize::Zeroizing;
 
 #[cfg(not(feature = "qa-capture"))]
@@ -6,10 +7,12 @@ const SERVICE: &str = "dev.relay.desktop.device";
 #[cfg(feature = "qa-capture")]
 const SERVICE: &str = "dev.relay.desktop.qa.device";
 
+#[cfg(target_os = "macos")]
 fn account(server: &str, name: &str) -> String {
     format!("{server}|{name}")
 }
 
+#[cfg(target_os = "macos")]
 pub fn read(server: &str, name: &str) -> Result<Zeroizing<String>> {
     let password = security_framework::passwords::generic_password(
         security_framework::passwords::PasswordOptions::new_generic_password(
@@ -31,6 +34,7 @@ pub fn read(server: &str, name: &str) -> Result<Zeroizing<String>> {
     Ok(token)
 }
 
+#[cfg(target_os = "macos")]
 pub fn save(server: &str, name: &str, token: &str) -> Result<()> {
     validate(token)?;
     security_framework::passwords::set_generic_password(
@@ -41,6 +45,7 @@ pub fn save(server: &str, name: &str, token: &str) -> Result<()> {
     .map_err(|_| "keychainUnavailable")
 }
 
+#[cfg(target_os = "macos")]
 pub fn remove(server: &str, name: &str) -> Result<()> {
     match security_framework::passwords::delete_generic_password(SERVICE, &account(server, name)) {
         Ok(()) => Ok(()),
@@ -68,6 +73,7 @@ fn valid_token(token: &str) -> bool {
             .is_some_and(|byte| b"AEIMQUYcgkosw048".contains(&byte))
 }
 
+#[cfg(target_os = "macos")]
 pub fn prompt(language: &str, name: &str) -> Result<Option<Zeroizing<String>>> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSSecureTextField};
@@ -137,3 +143,9 @@ mod tests {
         assert!(!valid_token(&format!("{}=", "A".repeat(42))));
     }
 }
+
+#[cfg(windows)]
+#[path = "secrets_windows.rs"]
+mod windows;
+#[cfg(windows)]
+pub use windows::{prompt, read, remove, save};

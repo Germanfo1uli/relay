@@ -1,3 +1,4 @@
+import { shortcutModifier } from "./platform";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, MouseEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -318,7 +319,7 @@ export function App() {
       <div className="window-drag" data-tauri-drag-region>{displayed ? <><span>{t("workspace")}</span><b>/</b><strong>{t(page === "overview" ? "gateway" : page)}</strong></> : <strong>Relay</strong>}</div>
       <div className="title-actions">
         {demo && <div className="demo-pill"><FlaskConical size={13}/>{t("demo")}</div>}
-        {displayed ? <button className="command-button" onClick={() => open({ kind: "palette" })}><Search size={15}/><span>{t("commands")}</span><kbd>⌘ {data.settings.paletteKey.toUpperCase()}</kbd></button>
+        {displayed ? <button className="command-button" onClick={() => open({ kind: "palette" })}><Search size={15}/><span>{t("commands")}</span><kbd>{shortcutModifier} {data.settings.paletteKey.toUpperCase()}</kbd></button>
           : <><Button tone="ghost" onClick={() => { setSetupSession(false); setServiceProvider("quick"); route("services"); }}>{q.title}</Button>
             <Button tone="ghost" disabled={!desktop} onClick={() => saveSettings({...real.settings, language: lang === "en" ? "ru" : "en"})}>{lang === "en" ? t("russian") : t("english")}</Button></>}
       </div>

@@ -2867,6 +2867,7 @@ version = "0.4.0"
 dependencies = [
  "arboard",
  "block2",
+ "getrandom 0.4.3",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
@@ -2879,7 +2880,9 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-notification",
  "tauri-plugin-opener",
+ "tokio",
  "url",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

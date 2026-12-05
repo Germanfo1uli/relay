@@ -2,7 +2,8 @@ use crate::model::Result;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+#[cfg(unix)]
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,17 +21,7 @@ pub struct Service {
 }
 
 pub fn discover() -> Result<Vec<Service>> {
-    let output = Command::new("/usr/sbin/lsof")
-        .args(["-w", "-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-Fpcn"])
-        .output()
-        .map_err(|_| "discovery")?;
-    if !output.status.success() && output.status.code() != Some(1) {
-        return Err("discovery");
-    }
-    let candidates: Vec<_> = parse_listeners(&String::from_utf8_lossy(&output.stdout))
-        .into_values()
-        .take(96)
-        .collect();
+    let candidates: Vec<_> = listeners()?.into_values().take(96).collect();
     let next = AtomicUsize::new(0);
     let found = Mutex::new(Vec::new());
     thread::scope(|scope| {
@@ -49,6 +40,25 @@ pub fn discover() -> Result<Vec<Service>> {
     Ok(found)
 }
 
+#[cfg(windows)]
+#[path = "discovery_windows.rs"]
+mod windows;
+#[cfg(windows)]
+use windows::listeners;
+
+#[cfg(unix)]
+fn listeners() -> Result<BTreeMap<u16, Service>> {
+    let output = Command::new("/usr/sbin/lsof")
+        .args(["-w", "-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-Fpcn"])
+        .output()
+        .map_err(|_| "discovery")?;
+    if !output.status.success() && output.status.code() != Some(1) {
+        return Err("discovery");
+    }
+    Ok(parse_listeners(&String::from_utf8_lossy(&output.stdout)))
+}
+
+#[cfg(unix)]
 fn parse_listeners(output: &str) -> BTreeMap<u16, Service> {
     let mut result = BTreeMap::new();
     let mut pid = None;
@@ -91,10 +101,18 @@ fn parse_listeners(output: &str) -> BTreeMap<u16, Service> {
 }
 
 fn probe(mut service: Service) -> Option<Service> {
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, service.port));
     // A cold development route may compile on the first HEAD request.
     let timeout = Duration::from_millis(800);
-    let mut stream = TcpStream::connect_timeout(&address, timeout).ok()?;
+    let (address, mut stream) = [
+        SocketAddr::from((Ipv4Addr::LOCALHOST, service.port)),
+        SocketAddr::from((Ipv6Addr::LOCALHOST, service.port)),
+    ]
+    .into_iter()
+    .find_map(|address| {
+        TcpStream::connect_timeout(&address, timeout)
+            .ok()
+            .map(|stream| (address, stream))
+    })?;
     stream.set_read_timeout(Some(timeout)).ok()?;
     stream.set_write_timeout(Some(timeout)).ok()?;
     write!(
@@ -160,7 +178,7 @@ fn probe(mut service: Service) -> Option<Service> {
     Some(service)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

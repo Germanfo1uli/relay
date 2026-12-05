@@ -1,4 +1,5 @@
 import type { Language } from "./api";
+import { windowsDesktop } from "./platform";
 
 const english = {
   welcomeTitle: "Your local app, reachable.",
@@ -6,7 +7,7 @@ const english = {
   getStarted: "Get started",
   explore: "Explore Relay",
   mode: "Choose your Gateway",
-  modeDesc: "Connect a server you run, or test the full flow on this Mac.",
+  modeDesc: "Connect a server you run, or test the full flow on this computer.",
   selfHosted: "Self-hosted Gateway",
   selfDesc: "Use the HTTPS control address of your deployed Relay Gateway.",
   localMode: "Local integration",
@@ -17,9 +18,9 @@ const english = {
   verifyOk: "Secure connection verified",
   verifyDesc: "Relay checks the hostname, TLS certificate, and Gateway health.",
   device: "Register device",
-  deviceDesc: "Enter the tunnel name reserved on your Gateway. Relay stores the device token in macOS Keychain.",
+  deviceDesc: `Enter the tunnel name reserved on your Gateway. Relay stores the token in ${windowsDesktop ? "Windows Credential Manager" : "macOS Keychain"}.`,
   deviceKey: "Store device token",
-  deviceReady: "Token stored in Keychain",
+  deviceReady: windowsDesktop ? "Token stored in Credential Manager" : "Token stored in Keychain",
   first: "Publish a service",
   firstDesc: "Choose the local service and confirm public access.",
   ready: "Your tunnel is live",
@@ -61,7 +62,7 @@ const russian: Record<keyof typeof english, string> = {
   getStarted: "Начать настройку",
   explore: "Посмотреть Relay",
   mode: "Выберите шлюз",
-  modeDesc: "Подключите свой сервер или проверьте весь сценарий на этом Mac.",
+  modeDesc: "Подключите свой сервер или проверьте весь сценарий на этом компьютере.",
   selfHosted: "Свой Relay Gateway",
   selfDesc: "Используйте управляющий HTTPS-адрес развёрнутого шлюза.",
   localMode: "Локальная интеграция",
@@ -72,9 +73,9 @@ const russian: Record<keyof typeof english, string> = {
   verifyOk: "Защищённое соединение проверено",
   verifyDesc: "Relay проверяет имя хоста, сертификат TLS и доступность шлюза.",
   device: "Регистрация устройства",
-  deviceDesc: "Укажите имя, зарезервированное на шлюзе. Relay сохранит токен в Связке ключей macOS.",
+  deviceDesc: `Укажите имя, зарезервированное на шлюзе. Relay сохранит токен в ${windowsDesktop ? "Диспетчере учётных данных Windows" : "Связке ключей macOS"}.`,
   deviceKey: "Сохранить токен устройства",
-  deviceReady: "Токен в Связке ключей",
+  deviceReady: windowsDesktop ? "Токен в Диспетчере учётных данных" : "Токен в Связке ключей",
   first: "Публикация сервиса",
   firstDesc: "Выберите локальный сервис и подтвердите публичный доступ.",
   ready: "Туннель доступен",

@@ -1,3 +1,4 @@
+import { shortcutModifier } from "./platform";
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { Activity as ActivityIcon, Circle, FlaskConical, KeyRound, RadioTower, RefreshCw, ShieldCheck, Terminal } from "lucide-react";
@@ -42,8 +43,8 @@ export function SettingsPage({ t, lang, demo, initial, health, pending, failure,
       <SettingsSection title={t("keyboard")} icon={<Terminal size={17}/>}>
         <div className="settings-row">
           <Field label={t("palette")}><select value={settings.paletteKey} disabled={demo} onChange={(event) => update("paletteKey", event.target.value as "k" | "p")}>
-            <option value="k">⌘ K</option><option value="p">⌘ P</option></select></Field>
-          <div className="shortcuts"><span>{t("newShortcut")} <kbd>⌘ N</kbd></span><span>{t("refreshShortcut")} <kbd>⌘ R</kbd></span></div>
+            <option value="k">{shortcutModifier} K</option><option value="p">{shortcutModifier} P</option></select></Field>
+          <div className="shortcuts"><span>{t("newShortcut")} <kbd>{shortcutModifier} N</kbd></span><span>{t("refreshShortcut")} <kbd>{shortcutModifier} R</kbd></span></div>
         </div>
       </SettingsSection>
       <SettingsSection title={t("menuBar")} icon={<ActivityIcon size={17}/>}>

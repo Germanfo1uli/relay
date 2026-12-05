@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -21,7 +20,7 @@ func controlSocket() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(directory, "dev.relay.desktop", "control.sock"), nil
+	return filepath.Join(directory, "dev.relay.desktop", controlEndpoint), nil
 }
 
 func workspaceRequest(ctx context.Context, action string, port int) (json.RawMessage, error) {
@@ -29,8 +28,7 @@ func workspaceRequest(ctx context.Context, action string, port int) (json.RawMes
 	if err != nil {
 		return nil, err
 	}
-	dialer := net.Dialer{Timeout: 2 * time.Second}
-	conn, err := dialer.DialContext(ctx, "unix", path)
+	conn, err := dialWorkspace(ctx, path)
 	if err != nil {
 		return nil, errors.New("open Relay Desktop first (its local control socket was unavailable)")
 	}
