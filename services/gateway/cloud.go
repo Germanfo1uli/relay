@@ -84,11 +84,16 @@ func (g *Gateway) cloudReady(ctx context.Context) bool {
 	return g.config.Cloud.Ping(check) == nil
 }
 
+// A cold HTTP/2 navigation can schedule more than 100 requests in one
+// burst. Sustained rate and concurrent yamux streams are bounded separately.
+const liveBurst = 256
+const liveRequestsPerSecond = 64
+
 func (g *Gateway) allowPublic(slot *tunnel) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := time.Now()
-	slot.budget = min(64, slot.budget+now.Sub(slot.refill).Seconds()*32)
+	slot.budget = min(liveBurst, slot.budget+now.Sub(slot.refill).Seconds()*liveRequestsPerSecond)
 	slot.refill = now
 	if slot.budget < 1 {
 		return false

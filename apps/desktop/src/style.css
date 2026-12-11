@@ -461,3 +461,7 @@ kbd { border: var(--rule); border-radius: 4px; background: var(--raised); paddin
 .hosting-modes > div { padding: 14px; border: 1px solid var(--line); border-radius: 12px; }
 .hosting-modes dt { font-weight: 650; }
 .hosting-modes dd { margin: 6px 0 0; font-size: 0.875rem; line-height: 1.45; }
+.hosting-modes .button { margin: 8px -8px -4px; white-space: normal; text-align: left; }
+.hosting-controls code { overflow-wrap: anywhere; }
+.hosting-controls .quick-publication { margin-top: 12px; }
+.hosting-controls .quick-actions { flex-wrap: wrap; }

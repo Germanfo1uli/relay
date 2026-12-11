@@ -2,6 +2,7 @@ package statichost
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -17,10 +18,11 @@ import (
 )
 
 const (
-	MaxArchive  = 64 << 20
-	maxExpanded = 128 << 20
-	maxEntry    = 32 << 20
-	maxEntries  = 4096
+	MaxArchive    = 64 << 20
+	maxExpanded   = 128 << 20
+	maxEntry      = 32 << 20
+	maxEntries    = 4096
+	UploadReserve = 224 << 20
 )
 
 var ErrArchive = errors.New("invalid or oversized static-site ZIP")
@@ -58,6 +60,8 @@ func Snapshot(ctx context.Context, storage, account, site string, source io.Read
 	}
 	var total uint64
 	seen := make(map[string]bool)
+	dirs := make(map[string]bool)
+	files := 0
 	for _, entry := range archive.File {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -68,6 +72,18 @@ func Snapshot(ctx context.Context, storage, account, site string, source io.Read
 			return "", ErrArchive
 		}
 		seen[fold] = true
+		parent := name
+		if !entry.FileInfo().IsDir() {
+			files++
+			parent = path.Dir(name)
+		}
+		for parent != "." && !dirs[parent] {
+			dirs[parent] = true
+			parent = path.Dir(parent)
+		}
+		if files+len(dirs) > maxEntries {
+			return "", ErrArchive
+		}
 		target := filepath.Join(payload, filepath.FromSlash(name))
 		if entry.FileInfo().IsDir() {
 			if entry.Mode().Type() != fs.ModeDir {
@@ -114,7 +130,7 @@ func writeEntry(entry *zip.File, target string) error {
 	if err != nil {
 		return err
 	}
-	n, copyErr := io.Copy(dst, io.LimitReader(src, int64(entry.UncompressedSize64)+1))
+	n, copyErr := io.Copy(&screenedWriter{dst: dst}, io.LimitReader(src, int64(entry.UncompressedSize64)+1))
 	if closeErr := dst.Close(); closeErr != nil {
 		return closeErr
 	}
@@ -125,11 +141,11 @@ func writeEntry(entry *zip.File, target string) error {
 }
 
 func safeName(name string, directory bool) bool {
-	if !fs.ValidPath(name) || name == "." || len(name) > 1024 || strings.ContainsAny(name, "\\:\x00") {
+	if !fs.ValidPath(name) || name == "." || len(name) > 1024 || strings.Count(name, "/") >= 12 || strings.ContainsAny(name, "\\:\x00") {
 		return false
 	}
 	for _, part := range strings.Split(strings.ToLower(name), "/") {
-		if strings.HasPrefix(part, ".") || part == "node_modules" {
+		if strings.HasPrefix(part, ".") || part == "node_modules" || strings.HasPrefix(part, "id_rsa") || strings.HasPrefix(part, "id_ed25519") || strings.HasPrefix(part, "credentials.") {
 			return false
 		}
 		for _, character := range part {
@@ -148,4 +164,32 @@ func safeName(name string, directory bool) bool {
 		return true
 	}
 	return false
+}
+
+// The allowlist rejects secret file formats. Also detect common key blocks
+// even when a file was given an otherwise public extension.
+type screenedWriter struct {
+	dst  io.Writer
+	tail [64]byte
+	n    int
+}
+
+func (s *screenedWriter) Write(data []byte) (int, error) {
+	markers := [][]byte{[]byte("PRIVATE KEY-----"), []byte("BEGIN PGP PRIVATE KEY BLOCK")}
+	var boundary [128]byte
+	n := copy(boundary[:], s.tail[:s.n])
+	n += copy(boundary[n:], data[:min(len(data), 64)])
+	for _, marker := range markers {
+		if bytes.Contains(data, marker) || bytes.Contains(boundary[:n], marker) {
+			return 0, ErrArchive
+		}
+	}
+	if len(data) >= len(s.tail) {
+		s.n = copy(s.tail[:], data[len(data)-len(s.tail):])
+	} else {
+		keep := min(s.n, len(s.tail)-len(data))
+		copy(s.tail[:], s.tail[s.n-keep:s.n])
+		s.n = keep + copy(s.tail[keep:], data)
+	}
+	return s.dst.Write(data)
 }

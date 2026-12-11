@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"strings"
+	"sync"
 
 	"relay.local/relay/services/agent"
 	"relay.local/relay/services/providers"
@@ -25,6 +27,11 @@ type desktopRequest struct {
 	CAFile          string `json:"caFile"`
 	ResolveLoopback bool   `json:"resolveLoopback"`
 	Cloudflared     string `json:"cloudflared"`
+	Folder          string `json:"folder"`
+	Label           string `json:"label"`
+	StaticVersion   string `json:"staticVersion"`
+	PlanDigest      string `json:"planDigest"`
+	SPA             bool   `json:"spa"`
 }
 
 type desktopEvent struct {
@@ -53,6 +60,45 @@ func runDesktop(ctx context.Context, input io.Reader, output io.Writer) error {
 	send := func(event desktopEvent) { _ = out.Encode(event) }
 
 	switch request.Action {
+	case "preview-plan", "preview-run":
+		plan, err := planPreview(request.Folder)
+		if err != nil {
+			send(desktopEvent{Status: "error", Code: "previewProject"})
+			return nil
+		}
+		if request.Action == "preview-plan" {
+			return out.Encode(map[string]any{"result": plan})
+		}
+		if plan.Digest != request.PlanDigest {
+			send(desktopEvent{Status: "error", Code: "previewChanged"})
+			return nil
+		}
+		session, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go func() { _, _ = reader.ReadByte(); cancel() }()
+		var lock sync.Mutex
+		progress := func(status string, port int) {
+			lock.Lock()
+			defer lock.Unlock()
+			_ = out.Encode(map[string]any{"status": status, "port": port})
+		}
+		if err := runPreview(session, plan, 0, os.Stderr, progress); err != nil && session.Err() == nil {
+			lock.Lock()
+			send(desktopEvent{Status: "error", Code: "previewFailed"})
+			lock.Unlock()
+		}
+		return nil
+	case "static-list", "static-create", "static-update", "static-activate", "static-delete":
+		value, err := agent.Static(ctx, request.Server, request.CAFile, request.ResolveLoopback, request.Token, agent.StaticRequest{
+			Action: request.Action, Name: request.Name, Label: request.Label, Version: request.StaticVersion, Folder: request.Folder, SPA: request.SPA,
+		})
+		if err != nil {
+			send(desktopEvent{Status: "error", Code: err.Error()})
+		} else {
+			_ = out.Encode(struct {
+				Result json.RawMessage `json:"result"`
+			}{Result: value})
+		}
 	case "cloud-enroll", "cloud-allocate", "cloud-revoke", "cloud-signout":
 		reply, err := agent.Managed(ctx, request.Server, request.CAFile, request.ResolveLoopback,
 			request.Action, request.Token, request.Name)

@@ -36,6 +36,7 @@ type Config struct {
 	TrustedProxy netip.Addr
 	Devices      map[string][sha256.Size]byte
 	Cloud        *controlplane.Store
+	Hosting      *controlplane.Hosting
 	SingleTenant bool
 	Logger       *slog.Logger
 }
@@ -100,7 +101,7 @@ func New(config Config) (*Gateway, error) {
 		public: make(chan struct{}, maxPublicRequests), authTokens: 128, lastAuth: time.Now(),
 	}
 	if config.Cloud != nil {
-		gateway.cloud = &controlplane.API{Store: config.Cloud,
+		gateway.cloud = &controlplane.API{Store: config.Cloud, Hosting: config.Hosting,
 			PublicURL: func(name string) string { return "https://" + gateway.authority(name+"."+config.PublicDomain) },
 			Active:    gateway.active, Disconnect: gateway.disconnect,
 		}
@@ -133,6 +134,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "gateway shutting down", http.StatusServiceUnavailable)
 		return
 	}
+	if g.config.Hosting != nil && strings.HasPrefix(name, controlplane.StaticPrefix) {
+		g.config.Hosting.ServePublic(w, r, name)
+		return
+	}
 	if !ready || slot.session.IsClosed() {
 		w.Header().Set("Cache-Control", "no-store")
 		http.NotFound(w, r)
@@ -145,10 +150,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		busy(w)
 		return
 	}
+	wait := time.NewTimer(1200 * time.Millisecond)
+	defer wait.Stop()
 	select {
 	case slot.requests <- struct{}{}:
 		defer func() { <-slot.requests }()
-	default:
+	case <-r.Context().Done():
+		return
+	case <-wait.C:
 		busy(w)
 		return
 	}
@@ -247,7 +256,7 @@ func (g *Gateway) attach(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unsupported tunnel protocol", http.StatusBadRequest)
 		return
 	}
-	slot := &tunnel{requests: make(chan struct{}, protocol.StreamsPerTunnel), budget: 64, refill: time.Now()}
+	slot := &tunnel{requests: make(chan struct{}, protocol.StreamsPerTunnel), budget: liveBurst, refill: time.Now()}
 	g.mu.Lock()
 	switch {
 	case g.draining:

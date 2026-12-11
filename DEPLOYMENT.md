@@ -2,7 +2,7 @@
 
 ## Relay Cloud для Live Hosting
 
-Сборка в `infra/cloud` предназначена для закрытого пилота на Ubuntu 24.04 LTS. Нужны Linux VPS с публичным IPv4 и доступом по SSH, Docker Engine с Compose, отдельные регистрируемые домены для управления и туннелей, права на DNS и адрес для получения сообщений ACME и жалоб. Подготовьте DNS A для управляющего имени и wildcard A для туннелей. Откройте входящие TCP 80 и 443. Для варианта Caddy в репозитории понадобятся Zone Read и DNS Edit для зоны туннелей в Cloudflare. Передайте этот токен скрипту на сервере через защищённый ввод. [Caddy и wildcard-сертификаты](https://caddyserver.com/docs/caddyfile/patterns#wildcard-certificates)
+Сборка в `infra/cloud` предназначена для закрытого пилота на Debian 13 или Ubuntu 24.04 LTS. Нужны Linux VPS с публичным IPv4 и доступом по SSH, Docker Engine с Compose, отдельные регистрируемые домены для управления и туннелей, права на DNS и адрес для получения сообщений ACME и жалоб. Подготовьте DNS A для управляющего имени и wildcard A для туннелей. Откройте входящие TCP 80 и 443. Для варианта Caddy в репозитории понадобятся Zone Read и DNS Edit для обеих зон Relay в Cloudflare. Передайте этот токен скрипту на сервере через защищённый ввод. [Caddy и wildcard-сертификаты](https://caddyserver.com/docs/caddyfile/patterns#wildcard-certificates)
 
 ```sh
 cd /srv/relay/infra/cloud
@@ -117,3 +117,38 @@ RELAY_TOKEN_FILE=/path/to/device-token bin/relay share 3000 \
 - Для прямого запуска без Caddy соберите `./cmd/relay-gateway`. Укажите `--listen`, `--control-host`, `--public-domain`, `--devices`, `--tls-cert`, `--tls-key` и при нестандартном внешнем порте `--public-port`. Сертификат прямого режима должен покрывать оба имени, включая wildcard.
 
 Аккаунты, миграции PostgreSQL, облачное хранение и HA относятся к следующим этапам. Для Phase 1 резервируется конфигурация одного шлюза.
+
+## Relay Cloud 0.5
+
+Для первого запуска используйте [DEPLOYMENT_CHECKLIST.md](DEPLOYMENT_CHECKLIST.md) и `infra/cloud/.env.example`. `install.sh --configure-only` создаёт закрытые файлы, затем останавливается после проверки Compose. После готовности DNS из этой же папки выполните:
+
+```sh
+sudo docker compose --parallel 1 build gateway caddy
+sudo docker compose run --rm --no-deps caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+sudo docker compose up -d --wait --wait-timeout 90
+```
+
+Контейнеры имеют стартовые лимиты памяти 192 МиБ для Caddy, 384 МиБ для Gateway и 512 МиБ для PostgreSQL. У Go задан мягкий лимит кучи, PostgreSQL использует 96 МБ `shared_buffers`, 24 соединения БД и 2 МБ `work_mem`. В профиле на 4 ГБ можно поднять лимиты параметрами из примера без изменения архитектуры. Порты TCP 80/443 публикует Caddy. PostgreSQL остаётся во внутренней сети, Gateway проверяет точный адрес Caddy. Для собственного подсетевого диапазона задайте `RELAY_EDGE_SUBNET`, `RELAY_CADDY_IP` и `RELAY_GATEWAY_IP`. [Лимиты Compose](https://docs.docker.com/reference/compose-file/services/) · [Параметры памяти PostgreSQL](https://www.postgresql.org/docs/18/runtime-config-resource.html)
+
+Только управляющий домен принимает запросы на управление, приглашения и WSS. Статика получает имена `static-…` в отдельном домене публикаций. Развёртывание рассчитано на один аккаунт и один процесс Gateway с локальным томом. PostgreSQL переключает активную версию транзакционно. Приложение хранит четыре версии сайта и до восьми сайтов на аккаунт. Текущая квота хранения по умолчанию составляет 2 ГиБ. Статический путь поддерживает ETag, одиночный Range и явный SPA fallback, Caddy сжимает подходящие ответы gzip/zstd. Для пилота выбран штатный кодек Caddy и сохранены исходные файлы. Brotli отдельно не добавлен. Live Hosting отдаёт private, no-store. [Проксирование Caddy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy)
+
+```sh
+sudo docker compose exec gateway /relay-gateway admin issue-invite owner
+sudo docker compose exec gateway /relay-gateway admin block-site STATIC_NAME
+sudo docker compose exec gateway /relay-gateway admin block LIVE_NAME
+sudo docker compose exec gateway /relay-gateway admin revoke-sessions owner
+```
+
+Статический сайт, отключённый оператором, исчезает с публичного адреса. Его версии остаются до удаления. Публичный кэш может хранить уже полученный неизменяемый ресурс до 60 секунд. HTML перепроверяется. Ротация приглашений и сессий отделена от отзыва устройства.
+
+### Резервные копии, восстановление и обновление
+
+`backup.sh /private/backups/relay-0.5.tar` кратковременно останавливает Gateway и Caddy, выгружает PostgreSQL, архивирует статический том и сертификаты Caddy, записывает SHA-256 и возобновляет работу. Операция требует свободного места для временных архивов. Архив содержит TLS-ключи и должен храниться зашифрованным вне VPS. Секреты запуска из `/etc/relay-cloud` и `.env` резервируются отдельно.
+
+`restore.sh /private/backups/relay-0.5.tar --verify` проверяет структуру и суммы. `--fresh-install` применяйте только к отдельной новой установке с пустой базой и томом сайтов. При ошибке процедуры оставьте приём трафика выключенным до диагностики. После восстановления сверяйте контрольную страницу, учётные записи, доступность опубликованного сайта и цепочку TLS. [pg_restore](https://www.postgresql.org/docs/18/app-pgrestore.html)
+
+`update.sh RELEASE /private/backups/new-relay.tar` создаёт копию, последовательно собирает образы новой версии из заранее подготовленных исходников и поднимает их после проверки Caddy. `rollback.sh --compatible-schema` включает прежние образы. Сохраняйте образы обеих версий и предыдущую конфигурацию Caddy/Compose. Для несовместимых схем нужен отдельный режим восстановления с резервной копией.
+
+### Локальный прогон
+
+`compose.local.yaml` использует внутренний CA и открывает порт 18443 только на 127.0.0.1. После запуска `tests/cloud-pilot.py` проверяет HTTPS с выгруженным корневым сертификатом. Образ production Caddy проверяйте отдельно. Внешний WAN и DNS-01 в локальный прогон не входят.

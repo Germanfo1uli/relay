@@ -1,7 +1,14 @@
-//go:build !unix
+//go:build !unix && !windows
 
 package main
 
-import "os/exec"
+import (
+	"context"
+	"os/exec"
+)
 
-func configurePreviewProcess(_ *exec.Cmd) {}
+func previewCommand(ctx context.Context, executable string, args []string) (*exec.Cmd, error) {
+	return exec.CommandContext(ctx, executable, args...), nil
+}
+
+func runPreviewProcess(_ context.Context, process *exec.Cmd) error { return process.Run() }

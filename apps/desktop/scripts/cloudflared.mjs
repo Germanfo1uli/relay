@@ -9,12 +9,16 @@ const version = "2026.11.2";
 // SHA-256 asset digests from the official GitHub release. The provider
 // publishes separate checksums for packages and tarballs.
 const targets = {
-  arm64: ["arm64", "aarch64-apple-darwin", "f6d58eeec91ad1ec5fd1f7e4a587303772929b2625be5d24068033851c36ff55"],
-  x64: ["amd64", "x86_64-apple-darwin", "6153d9ec629174882a3adbff2f7dc5a24b4f3bdd7ccc38eaa84fba26eb890311"],
+  "win32-x64": ["windows-amd64.exe", "x86_64-pc-windows-msvc", "555b46c85582461d189cac30d14ad05480d612613801be9f110b8ce08c5b2113"],
+  "darwin-arm64": ["darwin-arm64.tgz", "aarch64-apple-darwin", "f6d58eeec91ad1ec5fd1f7e4a587303772929b2625be5d24068033851c36ff55"],
+  "darwin-x64": ["darwin-amd64.tgz", "x86_64-apple-darwin", "6153d9ec629174882a3adbff2f7dc5a24b4f3bdd7ccc38eaa84fba26eb890311"],
 };
-const target = targets[process.arch];
-if (process.platform !== "darwin" || !target) throw new Error("cloudflared bundling requires macOS");
-const [arch, triple, digest] = target;
+const target = targets[`${process.platform}-${process.arch}`];
+if (!target) throw new Error("cloudflared bundling requires macOS or Windows x64");
+const [asset, triple, digest] = target;
+const windows = process.platform === "win32";
+const suffix = windows ? ".exe" : "";
+const downloader = windows ? join(process.env.SystemRoot, "System32", "curl.exe") : "/usr/bin/curl";
 const upstream = "https://github.com/cloudflare/cloudflared";
 const licenseUrl = `https://raw.githubusercontent.com/cloudflare/cloudflared/${version}/LICENSE`;
 const licenseDigest = "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd";
@@ -24,7 +28,7 @@ const binaries = fileURLToPath(new URL("../src-tauri/binaries/", import.meta.url
 function fetch(url, supplied, expected, name) {
   const local = join(stage, name);
   if (!supplied) {
-    execFileSync("/usr/bin/curl", [
+    execFileSync(downloader, [
       "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
       "--proto-redir", "=https", "--max-time", "180", "--output", local, url,
     ], { stdio: "inherit" });
@@ -39,18 +43,20 @@ function fetch(url, supplied, expected, name) {
 }
 
 try {
-  const archive = fetch(`${upstream}/releases/download/${version}/cloudflared-darwin-${arch}.tgz`,
-    process.env.RELAY_CLOUDFLARED_ARCHIVE, digest, "cloudflared.tgz");
+  const archive = fetch(`${upstream}/releases/download/${version}/cloudflared-${asset}`,
+    process.env.RELAY_CLOUDFLARED_ARCHIVE, digest, `cloudflared-${asset}`);
   const license = fetch(licenseUrl, process.env.RELAY_CLOUDFLARED_LICENSE, licenseDigest, "Cloudflared-LICENSE.txt");
-  const binary = join(stage, "cloudflared");
-  writeFileSync(binary, execFileSync("/usr/bin/tar", ["-xOzf", archive, "cloudflared"], { maxBuffer: 128 << 20 }));
+  const binary = join(stage, `cloudflared${suffix}`);
+  const program = windows ? readFileSync(archive)
+    : execFileSync("/usr/bin/tar", ["-xOzf", archive, "cloudflared"], { maxBuffer: 128 << 20 });
+  writeFileSync(binary, program);
   chmodSync(binary, 0o755);
   const output = execFileSync(binary, ["--version"], { encoding: "utf8" });
   if (output.trim().split(/\s+/).slice(0, 3).join(" ") !== `cloudflared version ${version}`) {
     throw new Error("Unexpected cloudflared build");
   }
   mkdirSync(binaries, { recursive: true });
-  for (const [source, name] of [[binary, `cloudflared-${triple}`], [license, "Cloudflared-LICENSE.txt"]]) {
+  for (const [source, name] of [[binary, `cloudflared-${triple}${suffix}`], [license, "Cloudflared-LICENSE.txt"]]) {
     const temporary = join(binaries, `.${name}.${process.pid}`);
     writeFileSync(temporary, readFileSync(source), { mode: source === binary ? 0o755 : 0o644 });
     renameSync(temporary, join(binaries, name));

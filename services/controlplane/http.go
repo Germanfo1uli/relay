@@ -18,6 +18,7 @@ const Prefix = "/_relay/v1/cloud/"
 
 type API struct {
 	Store      *Store
+	Hosting    *Hosting
 	PublicURL  func(string) string
 	Active     func(string) bool
 	Disconnect func(string)
@@ -74,6 +75,8 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch {
+	case a.Hosting != nil && (path == "sites" || strings.HasPrefix(path, "sites/")):
+		a.Hosting.control(ctx, w, r, path, account, a.PublicURL)
 	case r.Method == http.MethodDelete && path == "session":
 		if a.failure(w, a.Store.EndSession(ctx, token)) {
 			return
@@ -113,7 +116,7 @@ func (a API) allocate(ctx context.Context, account int64, w http.ResponseWriter,
 		Mode       string `json:"mode"`
 		TTLSeconds int    `json:"ttlSeconds"`
 	}
-	if !decode(w, r, &request) || !protocol.IsLabel(request.Prefix) || len(request.Prefix) > 24 ||
+	if !decode(w, r, &request) || (a.Hosting != nil && (request.Prefix == "static" || strings.HasPrefix(request.Prefix, StaticPrefix))) || !protocol.IsLabel(request.Prefix) || len(request.Prefix) > 24 ||
 		(request.Mode != "public" && request.Mode != "password" && request.Mode != "temporary") ||
 		(request.Mode != "temporary" && request.TTLSeconds != 0) ||
 		(request.Mode == "temporary" && (request.TTLSeconds < 60 || request.TTLSeconds > 7*86400)) {

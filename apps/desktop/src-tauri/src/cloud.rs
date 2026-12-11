@@ -7,26 +7,58 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
 
-const SESSION: &str = "@managed-session";
+pub(crate) const SESSION: &str = "@managed-session";
 static ALLOCATE: Mutex<()> = Mutex::new(());
 
 #[tauri::command]
-pub async fn managed_sign_in(app: AppHandle) -> Result<bool> {
+pub async fn managed_sign_in(app: AppHandle, default_cloud: Option<bool>) -> Result<bool> {
     let settings = app.state::<Desktop>().lock()?.store.settings()?;
-    let gateway = settings.gateway.validated()?;
+    let original = settings.gateway.clone();
+    let gateway = if default_cloud == Some(true) {
+        crate::model::Gateway {
+            server: option_env!("RELAY_CLOUD_URL")
+                .ok_or("managedNotEnabled")?
+                .into(),
+            ..Default::default()
+        }
+        .validated()?
+    } else {
+        original.clone().validated()?
+    };
+    if gateway != original && app.state::<Desktop>().lock()?.any_active() {
+        return Err("stopBeforeChange");
+    }
     let Some(invitation) = native_token(&app, settings.language, SESSION.into()).await? else {
         return Ok(false);
     };
     tauri::async_runtime::spawn_blocking(move || {
         let session = process::managed(&gateway, "cloud-enroll", &invitation, "")?;
         let session = Zeroizing::new(session.session.ok_or("managedUnavailable")?);
-        save_token(&app, None, &gateway.server, SESSION, &session)?;
         let state = app.state::<Desktop>();
-        let inner = state.lock()?;
+        let mut inner = state.lock()?;
         let mut settings = inner.store.settings()?;
-        if settings.gateway != gateway {
+        if settings.gateway != original || inner.quitting {
             return Err("invalidServer");
         }
+        if gateway != original && inner.any_active() {
+            return Err("stopBeforeChange");
+        }
+        secrets::validate(&session)?;
+        let tracked = inner
+            .store
+            .credentials()?
+            .iter()
+            .any(|(server, name)| server == &gateway.server && name == SESSION);
+        if !tracked {
+            inner.store.save_credential(&gateway.server, SESSION)?;
+        }
+        if let Err(error) = secrets::save(&gateway.server, SESSION, &session) {
+            if !tracked {
+                let _ = inner.store.forget_credential(&gateway.server, SESSION);
+            }
+            return Err(error);
+        }
+        settings.gateway = gateway;
         settings.managed_gateway = true;
         inner.store.save_settings(&settings)?;
         drop(inner);

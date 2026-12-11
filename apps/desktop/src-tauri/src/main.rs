@@ -3,9 +3,10 @@
 mod cloud;
 mod control;
 mod discovery;
+mod hosting;
 mod model;
 mod process;
-#[cfg(feature = "qa-capture")]
+#[cfg(all(target_os = "macos", feature = "qa-capture"))]
 mod qa_capture;
 mod quick;
 mod secrets;
@@ -200,7 +201,7 @@ async fn native_token(
     language: String,
     name: String,
 ) -> Result<Option<Zeroizing<String>>> {
-    #[cfg(feature = "qa-capture")]
+    #[cfg(all(target_os = "macos", feature = "qa-capture"))]
     {
         let server = app
             .state::<Desktop>()
@@ -324,6 +325,34 @@ fn set_layout(window: tauri::WebviewWindow, compact: bool) -> Result<()> {
     } else {
         (1160.0, 750.0)
     };
+    #[cfg(windows)]
+    if let Some(monitor) = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())
+    {
+        let area = monitor.work_area();
+        let scale = monitor.scale_factor();
+        let outer = window.outer_size().map_err(|_| "desktopState")?;
+        let inner = window.inner_size().map_err(|_| "desktopState")?;
+        let frame_width = outer.width.saturating_sub(inner.width);
+        let frame_height = outer.height.saturating_sub(inner.height);
+        let margin = (8.0 * scale).ceil() as u32;
+        let width = ((width * scale).round() as u32)
+            .min(area.size.width.saturating_sub(frame_width + margin * 2));
+        let height = ((height * scale).round() as u32)
+            .min(area.size.height.saturating_sub(frame_height + margin * 2));
+        window
+            .set_size(tauri::PhysicalSize::new(width, height))
+            .map_err(|_| "desktopState")?;
+        return window
+            .set_position(tauri::PhysicalPosition::new(
+                area.position.x + area.size.width.saturating_sub(width + frame_width) as i32 / 2,
+                area.position.y + area.size.height.saturating_sub(height + frame_height) as i32 / 2,
+            ))
+            .map_err(|_| "desktopState");
+    }
     window
         .set_size(tauri::LogicalSize::new(width, height))
         .map_err(|_| "desktopState")?;
@@ -705,6 +734,7 @@ fn quit(app: &AppHandle) {
         }
         drop(inner);
     }
+    children.extend(hosting::end_preview(app));
     if children.is_empty() {
         app.exit(0);
         return;
@@ -736,9 +766,10 @@ fn quit(app: &AppHandle) {
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .manage(hosting::PreviewState::default())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
-            use std::os::unix::fs::PermissionsExt;
             let path = match std::env::var_os("RELAY_TEST_PROFILE") {
                 Some(base) if std::path::Path::new(&base).is_absolute() => {
                     std::path::Path::new(&base).join("relay-desktop-test")
@@ -746,7 +777,11 @@ fn main() {
                 _ => app.path().app_data_dir()?,
             };
             std::fs::create_dir_all(&path)?;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+            }
             let store = Store::open(&path.join("relay.sqlite3")).map_err(std::io::Error::other)?;
             let settings = store.settings().map_err(std::io::Error::other)?;
             let russian = settings.language == "ru";
@@ -760,15 +795,20 @@ fn main() {
                 quitting: false,
             })));
             control::start(app.handle(), &path)?;
-            TrayIconBuilder::with_id("relay")
-                .icon_templated(tauri::image::Image::from_bytes(include_bytes!(
-                    "../icons/tray.png"
-                ))?)
-                .tooltip("Relay")
+            let tray = TrayIconBuilder::with_id("relay");
+            #[cfg(target_os = "macos")]
+            let tray = tray.icon_templated(tauri::image::Image::from_bytes(include_bytes!(
+                "../icons/tray.png"
+            ))?);
+            #[cfg(windows)]
+            let tray = tray.icon(tauri::image::Image::from_bytes(include_bytes!(
+                "../icons/32x32.png"
+            ))?);
+            tray.tooltip("Relay")
                 .menu(&tray_menu(app.handle(), russian)?)
                 .on_menu_event(|app, event| tray_action(app, event.id().as_ref()))
                 .build(app)?;
-            #[cfg(feature = "qa-capture")]
+            #[cfg(all(target_os = "macos", feature = "qa-capture"))]
             qa_capture::setup(app)?;
             if let Some(window) = app.get_webview_window("main") {
                 set_layout(window.clone(), false).map_err(std::io::Error::other)?;
@@ -816,10 +856,18 @@ fn main() {
             quick::quick_recording,
             cloud::managed_sign_in,
             cloud::managed_publish,
+            hosting::hosting_action,
+            hosting::hosting_folder,
+            hosting::hosting_link,
+            hosting::preview_plan,
+            hosting::preview_run,
+            hosting::preview_stop,
+            hosting::preview_status,
         ])
         .build(tauri::generate_context!())
         .expect("initialize Relay");
     app.run(|app, event| match event {
+        #[cfg(target_os = "macos")]
         RunEvent::Reopen {
             has_visible_windows: false,
             ..

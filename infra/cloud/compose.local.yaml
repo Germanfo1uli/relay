@@ -1,0 +1,20 @@
+services:
+  caddy:
+    image: caddy:2.11.9-alpine
+    build: !reset null
+    entrypoint: ["/usr/bin/caddy"]
+    command: ["run", "--config", "/etc/caddy/Caddyfile"]
+    ports: !override ["127.0.0.1:18443:443"]
+    volumes:
+      - ./Caddyfile.local:/etc/caddy/Caddyfile:ro
+  gateway:
+    volumes: !override
+      - local_dsn:/run/relay:ro
+      - static_data:/var/lib/relay/sites
+  storage-init:
+    command: ["sh", "-ec", "chown 65532:65532 /sites && chmod 0700 /sites && cp /seed/database-dsn /local-dsn/database-dsn && chown 65532:65532 /local-dsn/database-dsn && chmod 0400 /local-dsn/database-dsn"]
+    volumes:
+      - local_dsn:/local-dsn
+      - ${RELAY_SECRETS_DIR}/database-dsn:/seed/database-dsn:ro
+volumes:
+  local_dsn:

@@ -29,20 +29,25 @@ pub struct Launched {
 
 fn binary(name: &str, missing: &'static str) -> Result<PathBuf> {
     let executable = std::env::current_exe().map_err(|_| "agentMissing")?;
-    let bundled = executable.with_file_name(name);
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let bundled = executable.with_file_name(format!("{name}{suffix}"));
     if bundled.is_file() {
         return Ok(bundled);
     }
     #[cfg(debug_assertions)]
     {
-        let triple = if cfg!(target_arch = "aarch64") {
+        let triple = if cfg!(all(windows, target_arch = "aarch64")) {
+            "aarch64-pc-windows-msvc"
+        } else if cfg!(windows) {
+            "x86_64-pc-windows-msvc"
+        } else if cfg!(target_arch = "aarch64") {
             "aarch64-apple-darwin"
         } else {
             "x86_64-apple-darwin"
         };
         let local = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("binaries")
-            .join(format!("{name}-{triple}"));
+            .join(format!("{name}-{triple}{suffix}"));
         if local.is_file() {
             return Ok(local);
         }
@@ -50,8 +55,22 @@ fn binary(name: &str, missing: &'static str) -> Result<PathBuf> {
     Err(missing)
 }
 
-fn launch(handshake: &Handshake<'_>) -> Result<Launched> {
-    let mut child = Command::new(binary("relay-agent", "agentMissing")?)
+fn launch(handshake: &impl Serialize) -> Result<Launched> {
+    let mut command = Command::new(binary("relay-agent", "agentMissing")?);
+    #[cfg(target_os = "macos")]
+    {
+        let path = std::env::var("PATH").unwrap_or_default();
+        command.env(
+            "PATH",
+            format!("{path}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"),
+        );
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command
         .arg("__desktop")
         .env_remove("RELAY_TOKEN")
         .env_remove("RELAY_TOKEN_FILE")
@@ -187,7 +206,7 @@ pub fn managed(
     })
 }
 
-fn single_frame<T: DeserializeOwned>(handshake: &Handshake<'_>) -> Result<T> {
+fn single_frame<T: DeserializeOwned>(handshake: &impl Serialize) -> Result<T> {
     let Launched {
         child,
         input,
@@ -219,7 +238,7 @@ pub fn next_frame<T: DeserializeOwned>(reader: &mut BufReader<ChildStdout>) -> O
         }
         let newline = available.iter().position(|byte| *byte == b'\n');
         let count = newline.map_or(available.len(), |index| index + 1);
-        if frame.len() + count > 8192 {
+        if frame.len() + count > 96 * 1024 {
             return None;
         }
         frame.extend_from_slice(&available[..count]);
@@ -230,4 +249,111 @@ pub fn next_frame<T: DeserializeOwned>(reader: &mut BufReader<ChildStdout>) -> O
             return result;
         }
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HostingHandshake<'a> {
+    #[serde(flatten)]
+    base: Handshake<'a>,
+    folder: &'a str,
+    label: &'a str,
+    static_version: &'a str,
+    plan_digest: &'a str,
+    spa: bool,
+}
+
+fn hosting_handshake<'a>(
+    gateway: &'a Gateway,
+    action: &'static str,
+    token: &'a str,
+    name: &'a str,
+) -> HostingHandshake<'a> {
+    HostingHandshake {
+        base: Handshake {
+            version: 1,
+            action,
+            server: &gateway.server,
+            ca_file: &gateway.ca_file,
+            resolve_loopback: gateway.resolve_loopback,
+            name,
+            token,
+            port: 0,
+            cloudflared: "",
+        },
+        folder: "",
+        label: "",
+        static_version: "",
+        plan_digest: "",
+        spa: false,
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct HostingInput {
+    pub action: String,
+    name: String,
+    folder: String,
+    label: String,
+    version: String,
+    spa: bool,
+}
+
+#[derive(Deserialize)]
+struct HostingReply {
+    #[serde(default)]
+    result: serde_json::Value,
+    code: Option<String>,
+}
+
+fn read_hosting(handshake: &HostingHandshake<'_>) -> Result<serde_json::Value> {
+    let reply: HostingReply = single_frame(handshake)?;
+    match reply.code.as_deref() {
+        None => Ok(reply.result),
+        Some("managedUnauthorized") => Err("managedUnauthorized"),
+        Some("hostingQuota") => Err("hostingQuota"),
+        Some("hostingNotFound") => Err("hostingNotFound"),
+        Some("hostingBusy") => Err("hostingBusy"),
+        Some("invalidBuild") => Err("invalidBuild"),
+        Some("previewProject") => Err("previewProject"),
+        Some("unreachable") => Err("unreachable"),
+        _ => Err("hostingUnavailable"),
+    }
+}
+
+pub fn static_action(
+    gateway: &Gateway,
+    token: &str,
+    input: &HostingInput,
+) -> Result<serde_json::Value> {
+    let action = match input.action.as_str() {
+        "list" => "static-list",
+        "create" => "static-create",
+        "update" => "static-update",
+        "activate" => "static-activate",
+        "delete" => "static-delete",
+        _ => return Err("invalidConfiguration"),
+    };
+    let mut handshake = hosting_handshake(gateway, action, token, &input.name);
+    handshake.folder = &input.folder;
+    handshake.label = &input.label;
+    handshake.static_version = &input.version;
+    handshake.spa = input.spa;
+    read_hosting(&handshake)
+}
+
+pub fn preview_plan(folder: &str) -> Result<serde_json::Value> {
+    let gateway = Gateway::default();
+    let mut handshake = hosting_handshake(&gateway, "preview-plan", "", "");
+    handshake.folder = folder;
+    read_hosting(&handshake)
+}
+
+pub fn preview_run(folder: &str, digest: &str) -> Result<Launched> {
+    let gateway = Gateway::default();
+    let mut handshake = hosting_handshake(&gateway, "preview-run", "", "");
+    handshake.folder = folder;
+    handshake.plan_digest = digest;
+    launch(&handshake)
 }

@@ -2,11 +2,13 @@ name: relay-cloud
 
 services:
   caddy:
-    image: relay-cloud-edge:${RELAY_RELEASE:-0.3.0}
+    image: relay-cloud-edge:${RELAY_RELEASE:-0.5.0}
     build:
       context: .
       dockerfile: Dockerfile.caddy
     restart: unless-stopped
+    mem_limit: ${RELAY_CADDY_MEMORY:-192m}
+    pids_limit: 96
     ports:
       - "80:80"
       - "443:443"
@@ -33,11 +35,13 @@ services:
         max-file: "5"
 
   gateway:
-    image: relay-cloud-gateway:${RELAY_RELEASE:-0.3.0}
+    image: relay-cloud-gateway:${RELAY_RELEASE:-0.5.0}
     build:
       context: ../..
       dockerfile: infra/Dockerfile
     restart: unless-stopped
+    mem_limit: ${RELAY_GATEWAY_MEMORY:-384m}
+    pids_limit: 128
     read_only: true
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
@@ -45,6 +49,8 @@ services:
       RELAY_CONTROL_HOST: "${RELAY_CONTROL_HOST:?set RELAY_CONTROL_HOST}"
       RELAY_PUBLIC_DOMAIN: "${RELAY_PUBLIC_DOMAIN:?set RELAY_PUBLIC_DOMAIN}"
       RELAY_DATABASE_DSN_FILE: /run/relay/database-dsn
+      GOMEMLIMIT: "${RELAY_GO_MEMORY:-278MiB}"
+      GOMAXPROCS: "2"
     command:
       - --listen
       - :8080
@@ -52,18 +58,32 @@ services:
       - "${RELAY_CONTROL_HOST:?set RELAY_CONTROL_HOST}"
       - --public-domain
       - "${RELAY_PUBLIC_DOMAIN:?set RELAY_PUBLIC_DOMAIN}"
+      - --public-port
+      - "${RELAY_PUBLIC_PORT:-443}"
+      - --health-listen
+      - 127.0.0.1:8081
+      - --static-root
+      - /var/lib/relay/sites
+      - --static-budget-mib
+      - "${RELAY_STATIC_BUDGET_MIB:-2048}"
       - --trusted-proxy
       - "${RELAY_CADDY_IP:-172.29.55.2}"
     volumes:
       - ${RELAY_SECRETS_DIR:?set RELAY_SECRETS_DIR}/database-dsn:/run/relay/database-dsn:ro
-    networks: [edge, database]
+      - static_data:/var/lib/relay/sites
+    networks:
+      edge:
+        ipv4_address: "${RELAY_GATEWAY_IP:-172.29.55.3}"
+      database: {}
     healthcheck:
-      test: ["CMD", "/relay-gateway", "probe", "127.0.0.1:8080"]
+      test: ["CMD", "/relay-gateway", "probe", "http://127.0.0.1:8081/ready"]
       interval: 10s
       timeout: 2s
       retries: 5
       start_period: 5s
     depends_on:
+      storage-init:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
     stop_grace_period: 15s
@@ -72,6 +92,25 @@ services:
   postgres:
     image: postgres:18.7-alpine3.24
     restart: unless-stopped
+    mem_limit: ${RELAY_POSTGRES_MEMORY:-512m}
+    pids_limit: 96
+    shm_size: 96m
+    command:
+      - postgres
+      - -c
+      - max_connections=24
+      - -c
+      - shared_buffers=${RELAY_PG_BUFFERS:-96MB}
+      - -c
+      - work_mem=2MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - max_parallel_workers=0
+      - -c
+      - max_wal_size=512MB
+      - -c
+      - password_encryption=scram-sha-256
     environment:
       POSTGRES_USER: relay_admin
       POSTGRES_DB: relay
@@ -91,6 +130,28 @@ services:
     security_opt: [no-new-privileges:true]
     logging: *logs
 
+  storage-init:
+    image: alpine:3.24
+    user: "0:0"
+    network_mode: none
+    command: ["sh", "-ec", "chown 65532:65532 /sites && chmod 0700 /sites"]
+    volumes:
+      - static_data:/sites
+    mem_limit: 48m
+    security_opt: [no-new-privileges:true]
+    logging: *logs
+
+  maintenance:
+    image: alpine:3.24
+    profiles: [maintenance]
+    network_mode: none
+    volumes:
+      - static_data:/sites
+      - caddy_data:/certs
+    mem_limit: 96m
+    security_opt: [no-new-privileges:true]
+    logging: *logs
+
 networks:
   edge:
     ipam:
@@ -103,3 +164,4 @@ volumes:
   caddy_data:
   caddy_config:
   postgres_data:
+  static_data:

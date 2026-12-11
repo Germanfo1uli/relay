@@ -22,18 +22,25 @@
 (relay_backend) {
 	reverse_proxy gateway:8080 {
 		header_up X-Forwarded-Proto https
-		stream_timeout 30m
+		stream_timeout 60m
+		stream_close_delay 15s
 	}
 }
 
 {$RELAY_CONTROL_HOST} {
 	tls {
 		protocols tls1.3
+		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
 	}
 	import relay_backend
 }
 
 *.{$RELAY_PUBLIC_DOMAIN} {
+	@staticEncoded {
+		header_regexp Host ^static-[a-z0-9-]+[.]
+		not header Range *
+	}
+	encode @staticEncoded gzip zstd
 	tls {
 		protocols tls1.3
 		dns cloudflare {env.CLOUDFLARE_API_TOKEN}

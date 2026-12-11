@@ -46,3 +46,23 @@ CREATE TABLE IF NOT EXISTS relay_static_sites (
     FOREIGN KEY (account_slug, site, version)
         REFERENCES relay_static_versions (account_slug, site, version)
 );
+
+CREATE TABLE IF NOT EXISTS relay_hosted_sites (
+    name text PRIMARY KEY,
+    account_id bigint NOT NULL REFERENCES relay_accounts(id),
+    label text NOT NULL,
+    active_version text NOT NULL CHECK (active_version ~ '^[0-9a-f]{64}$'),
+    spa boolean NOT NULL DEFAULT false
+);
+
+CREATE INDEX IF NOT EXISTS relay_hosted_sites_account ON relay_hosted_sites(account_id);
+
+CREATE TABLE IF NOT EXISTS relay_hosted_versions (
+    site text NOT NULL REFERENCES relay_hosted_sites(name) ON DELETE CASCADE,
+    version text NOT NULL CHECK (version ~ '^[0-9a-f]{64}$'),
+    spa boolean NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (site, version)
+);
+
+ALTER TABLE relay_hosted_sites ADD COLUMN IF NOT EXISTS disabled boolean NOT NULL DEFAULT false;

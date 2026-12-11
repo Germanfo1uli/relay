@@ -1,6 +1,6 @@
 [package]
 name = "relay-desktop"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 publish = false
 
@@ -13,6 +13,7 @@ rusqlite = { version = "=0.37.0", features = ["bundled"] }
 serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.149"
 tauri = { version = "=2.13.0", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "=2.9.0"
 tauri-plugin-notification = "=2.8.1"
 tauri-plugin-opener = "=2.7.3"
 url = "=2.5.8"
@@ -23,6 +24,15 @@ objc2 = "=0.6.4"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSAlert", "NSButton", "NSControl", "NSResponder", "NSSecureTextField", "NSTextField", "NSView", "NSWindow"] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSGeometry", "NSString"] }
 security-framework = "=3.7.0"
+
+[target.'cfg(windows)'.dependencies]
+getrandom = "=0.4.3"
+tokio = { version = "=1.54.1", features = ["net", "io-util", "time"] }
+windows-sys = { version = "=0.61.2", features = [
+  "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock",
+  "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials",
+  "Win32_System_Diagnostics_ToolHelp", "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.release]
 strip = true

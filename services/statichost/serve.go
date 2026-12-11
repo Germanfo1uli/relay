@@ -18,6 +18,7 @@ type Release func(context.Context, string, string) (string, bool, error)
 
 func Handler(storage, account, site string, release Release) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -68,8 +69,8 @@ func Handler(storage, account, site string, release Release) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("ETag", fmt.Sprintf("\"%x\"", sha256.Sum256([]byte(version+"/"+name))))
 		w.Header().Set("Cache-Control", "public, max-age=60, must-revalidate")
-		if ext == ".html" || ext == ".htm" {
-			w.Header().Set("Cache-Control", "no-cache")
+		if ext == ".html" || ext == ".htm" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+			w.Header().Set("Cache-Control", "private, no-cache")
 		}
 		http.ServeContent(w, r, name, info.ModTime(), file)
 	})

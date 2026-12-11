@@ -65,7 +65,7 @@ export const api = {
   quickCheck: (port: number) => invoke<void>("quick_check", { port }),
   quickLink: (port: number, action: "copy" | "open") => invoke<void>("quick_link", { port, action }),
   quickRecording: (port: number, action: "clear" | "pause" | "resume") => invoke<void>("quick_recording", { port, action }),
-  managedSignIn: () => invoke<boolean>("managed_sign_in"),
+  managedSignIn: (defaultCloud = false) => invoke<boolean>("managed_sign_in", { defaultCloud }),
   managedPublish: (port: number) => invoke<number>("managed_publish", { port, consent: true }),
   subscribe: (onChange: () => void) => listen("relay-changed", onChange),
 };

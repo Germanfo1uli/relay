@@ -1,0 +1,48 @@
+{
+	admin off
+	log {
+		format filter {
+			wrap json
+			request>headers delete
+			request>uri delete
+		}
+	}
+	servers {
+		protocols h1 h2
+		strict_sni_host on
+		max_header_size 32KiB
+		timeouts {
+			read_header 5s
+			idle 30s
+		}
+	}
+}
+
+(relay_backend) {
+	reverse_proxy gateway:8080 {
+		header_up X-Forwarded-Proto https
+		stream_timeout 60m
+		stream_close_delay 15s
+	}
+}
+
+{$RELAY_CONTROL_HOST} {
+	tls {
+		issuer internal
+		protocols tls1.3
+	}
+	import relay_backend
+}
+
+*.{$RELAY_PUBLIC_DOMAIN} {
+	@staticEncoded {
+		header_regexp Host ^static-[a-z0-9-]+[.]
+		not header Range *
+	}
+	encode @staticEncoded gzip zstd
+	tls {
+		issuer internal
+		protocols tls1.3
+	}
+	import relay_backend
+}

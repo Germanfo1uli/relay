@@ -30,6 +30,13 @@
     "allow-quick-link",
     "allow-quick-recording",
     "allow-managed-sign-in",
-    "allow-managed-publish"
+    "allow-managed-publish",
+    "allow-hosting-action",
+    "allow-hosting-folder",
+    "allow-hosting-link",
+    "allow-preview-plan",
+    "allow-preview-run",
+    "allow-preview-stop",
+    "allow-preview-status"
   ]
 }

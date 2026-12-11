@@ -1,6 +1,6 @@
 FROM golang:1.27.4-alpine AS build
 WORKDIR /src
-ENV CGO_ENABLED=0 GOTOOLCHAIN=local
+ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOMAXPROCS=2 GOFLAGS=-p=2
 COPY go.mod go.sum ./
 RUN go mod download && go mod verify
 COPY cmd ./cmd

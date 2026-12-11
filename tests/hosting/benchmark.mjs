@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { gzipSync } from "node:zlib";
 import { once } from "node:events";
 import readline from "node:readline";
+import { pilot } from "./pilot.mjs";
 const tests = (process.argv[2] ?? "direct").split(",");
 const { RELAY_TUNNEL_BINARY, RELAY_CLOUDFLARED, RELAY_FONT, RELAY_CHROMIUM } = process.env;
 if (!RELAY_FONT) throw new Error("Set RELAY_FONT to a local test fixture .woff2 file");
@@ -20,10 +21,12 @@ const root = RELAY_FONT;
 const assets = new Map([
   ["/site.css", ["text/css", "@font-face{font-family:Fixture;src:url('/font.woff2')} body{font-family:Fixture;color:rgb(24,70,120)}"]],
   ["/font.woff2", ["font/woff2", readFileSync(root)]],
-  ["/site.js", ["text/javascript", "fetch('/api/ready').then(r=>r.json()).then(x=>document.body.dataset.ready=x.status);"]],
-  ["/api/ready",["application/json",'{"status":"ready"}']],
+  ["/site.js", ["text/javascript", "fetch('/api/ready.json').then(r=>r.json()).then(x=>document.body.dataset.ready=x.status);"]],
+  ["/api/ready.json",["application/json",'{"status":"ready"}']],
 ]);
-for (let i=0;i<12;i++){
+const groups = Number(process.env.RELAY_RESOURCE_GROUPS ?? 40);
+if (!Number.isInteger(groups) || groups < 1 || groups > 80) throw new Error("Invalid resource count");
+for (let i=0;i<groups;i++){
   assets.set(`/r${i}.css`,["text/css",`.r${i}{padding:${i}px}`]);
   assets.set(`/r${i}.js`,["text/javascript",`window.fixture = (window.fixture ?? 0) + 1;`]);
   assets.set(`/r${i}.svg`,["image/svg+xml",`<svg xmlns="http://www.w3.org/2000/svg" width="70" height="18"><rect width="70" height="18" fill="#364f79"/></svg>`]);
@@ -42,7 +45,9 @@ const server=createServer((req,res)=>{
 server.listen(0,"127.0.0.1");
 await once(server,"listening");
 const port=server.address().port;
-const browser=await chromium.launch({executablePath:RELAY_CHROMIUM});
+assets.set("/sample.mp4", ["video/mp4", Buffer.alloc(4 << 20, 42)]);
+let localPilot;
+let browser;
 const scratch=mkdtempSync(tmpdir()+"/relay04-");
 let live;
 async function stop() {
@@ -123,30 +128,49 @@ async function runBrowser(url) {
      await page.waitForTimeout(1400);
     }
    }
-   await page.waitForFunction(()=>document.body.dataset.ready==="ready", undefined, {timeout:14000});
+   await page.waitForFunction(()=>document.body.dataset.ready==="ready", undefined, {timeout:3500}).catch(()=>undefined);
    await page.evaluate(()=>document.fonts.ready);
    await page.waitForTimeout(400);
    const result=await page.evaluate(()=>{
     const nav=performance.getEntriesByType("navigation")[0];
     const paints=performance.getEntriesByType("paint");
-    return {ttfbMs:Math.round(nav.responseStart),loadMs:Math.round(nav.loadEventEnd),
+    const entries=performance.getEntriesByType("resource");
+    return {protocol:nav.nextHopProtocol, transferBytes:nav.transferSize+entries.reduce((sum,e)=>sum+e.transferSize,0),
+     ttfbMs:Math.round(nav.responseStart),loadMs:Math.round(nav.loadEventEnd),
      fcpMs:Math.round(paints.find(p=>p.name==="first-contentful-paint")?.startTime??0)||null,lcpMs:Math.round(window.relayLCP??0)||null,
      style:getComputedStyle(document.body).color, font:document.fonts.check("16px Fixture"),
      scripts:window.fixture, loadedImages:[...document.images].filter(i=>i.complete&&i.naturalWidth>0).length};
    });
-   runs.push({sample, ...result, requests:responses.size, failures, errors});
+   const expected=groups*3+5;
+   runs.push({sample, ...result, requests:responses.size, expected, failures, errors});
    page.off("response",onResponse);page.off("requestfailed",onFailed);page.off("pageerror",onError);
   }
-  return runs;
+  const throughput = await page.evaluate(async () => {
+    const start=performance.now();
+    const response=await fetch("/sample.mp4",{cache:"no-store"});
+    const bytes=(await response.arrayBuffer()).byteLength;
+    return {status:response.status,bytes,ms:Math.round(performance.now()-start)};
+  }).catch(()=>null);
+  return {runs,throughput};
  }finally{await context.close();}
 }
 try {
+ localPilot=tests.some(mode => mode === "gateway" || mode === "permanent") ? await pilot(port, html, assets) : null;
+ const args=localPilot?.fingerprints.length ? ["--host-resolver-rules=MAP *.test 127.0.0.1",
+   "--ignore-certificate-errors-spki-list="+localPilot.fingerprints.join(",")] : [];
+ browser=await chromium.launch({executablePath:RELAY_CHROMIUM,args});
  for(const mode of tests){
   try{
-   const {url,...details}=mode==="direct"?{url:"http://127.0.0.1:"+port}:await start(mode);
+   const {url,...details}=mode==="direct"?{url:"http://127.0.0.1:"+port}:mode==="gateway"||mode==="permanent"?await localPilot.start(mode):await start(mode);
    if(mode.startsWith("official")) await new Promise(r=>setTimeout(r,2000));
-   try { console.log(JSON.stringify({mode,...details,runs:await runBrowser(url)})); } catch(error) { console.log(JSON.stringify({mode,...details,error:error.message?.split("\n")[0]?.replace(/https:\/\/[^/\s]+/g,"[public address]")})); }
+   try { console.log(JSON.stringify({mode,...details,...await runBrowser(url)})); } catch(error) { console.log(JSON.stringify({mode,...details,error:error.message?.split("\n")[0]?.replace(/https:\/\/[^/\s]+/g,"[public address]")})); }
   }catch(e){console.log(JSON.stringify({mode,error:e.message?.split("\n")[0]?.replace(/https?:\/\/[^/\s]+/g,"[provider]")}));}
   finally{await stop();}
  }
-}finally{await browser.close();server.close();rmSync(scratch,{recursive:true,force:true});}
+}finally{
+ try { await browser?.close(); }
+ finally {
+  try { await localPilot?.stop(); }
+  finally { server.close(); rmSync(scratch,{recursive:true,force:true}); }
+ }
+}

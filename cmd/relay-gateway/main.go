@@ -50,11 +50,14 @@ func run(ctx context.Context, args []string) error {
 	}
 	flags := flag.NewFlagSet("relay-gateway", flag.ContinueOnError)
 	address := flags.String("listen", "127.0.0.1:8443", "TCP listener")
+	readyAddress := flags.String("health-listen", "", "optional loopback HTTP readiness address")
 	controlHost := flags.String("control-host", "", "DNS name used by agents")
 	publicDomain := flags.String("public-domain", "", "base DNS name used by public tunnel URLs")
 	publicPort := flags.Int("public-port", 443, "public HTTPS port")
 	devices := flags.String("devices", "", "JSON file with tunnel credential digests")
 	database := flags.String("database-dsn-file", os.Getenv("RELAY_DATABASE_DSN_FILE"), "private PostgreSQL DSN file")
+	staticRoot := flags.String("static-root", "", "private static hosting volume for the closed pilot")
+	staticBudget := flags.Int64("static-budget-mib", 2048, "total static hosting disk budget in MiB")
 	shared := flags.Bool("shared-tenants", false, "permit multiple accounts when the tunnel domain is in the Public Suffix List")
 	certFile := flags.String("tls-cert", "", "TLS certificate chain PEM")
 	keyFile := flags.String("tls-key", "", "TLS private key PEM")
@@ -104,14 +107,54 @@ func run(ctx context.Context, args []string) error {
 			return err
 		}
 	}
+	var hosting *controlplane.Hosting
+	if *staticRoot != "" {
+		if store == nil || *shared || *staticBudget < 256 || *staticBudget > 10240 {
+			return errors.New("static hosting requires a single-account PostgreSQL pilot and a 256–10240 MiB budget")
+		}
+		startup, cancel := context.WithTimeout(ctx, 30*time.Second)
+		hosting, err = controlplane.NewHosting(startup, store, *staticRoot, *staticBudget<<20)
+		cancel()
+		if err != nil {
+			return err
+		}
+	}
 	handler, err := gateway.New(gateway.Config{
 		ControlHost: *controlHost, PublicDomain: *publicDomain, PublicPort: *publicPort,
-		TrustedProxy: proxy, Devices: credentials, Cloud: store, SingleTenant: !*shared,
+		TrustedProxy: proxy, Devices: credentials, Cloud: store, Hosting: hosting, SingleTenant: !*shared,
 	})
 	if err != nil {
 		return err
 	}
 	defer handler.Close()
+	if *readyAddress != "" {
+		addr, err := netip.ParseAddrPort(*readyAddress)
+		if err != nil || !addr.Addr().IsLoopback() {
+			return errors.New("health listener must be on loopback")
+		}
+		ready, err := net.Listen("tcp", addr.String())
+		if err != nil {
+			return err
+		}
+		defer ready.Close()
+		server := &http.Server{ReadHeaderTimeout: 2 * time.Second, WriteTimeout: 3 * time.Second,
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/ready" {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Cache-Control", "no-store")
+				check, cancel := context.WithTimeout(r.Context(), time.Second)
+				defer cancel()
+				if ctx.Err() != nil || (store != nil && store.Ping(check) != nil) {
+					http.Error(w, "gateway is not ready", http.StatusServiceUnavailable)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+			})}
+		defer server.Close()
+		go func() { _ = server.Serve(ready) }()
+	}
 	watch, cancelWatch := context.WithCancel(ctx)
 	defer cancelWatch()
 	go handler.WatchCredentials(watch)
@@ -197,7 +240,7 @@ func admin(ctx context.Context, args []string) error {
 		return err
 	}
 	if flags.NArg() != 2 || !protocol.IsLabel(flags.Arg(1)) {
-		return errors.New("usage: relay-gateway admin [flags] issue-invite ACCOUNT | block TUNNEL | revoke-sessions ACCOUNT")
+		return errors.New("usage: relay-gateway admin [flags] issue-invite ACCOUNT | block TUNNEL | block-site SITE | revoke-sessions ACCOUNT")
 	}
 	if err := controlplane.CheckDomains(*controlHost, *publicDomain, !*shared); err != nil {
 		return err
@@ -219,6 +262,8 @@ func admin(ctx context.Context, args []string) error {
 		return nil
 	case "block":
 		return store.Revoke(ctx, 0, flags.Arg(1))
+	case "block-site":
+		return store.BlockHostedSite(ctx, flags.Arg(1))
 	case "revoke-sessions":
 		return store.EndAccountSessions(ctx, flags.Arg(1))
 	default:
@@ -264,6 +309,28 @@ func loadDevices(path string) (map[string][sha256.Size]byte, error) {
 
 // probe is a local listener health check for the gateway container.
 func probe(ctx context.Context, address string) error {
+	if target, ok := strings.CutPrefix(address, "http://"); ok {
+		host, found := strings.CutSuffix(target, "/ready")
+		parsed, err := netip.ParseAddrPort(host)
+		if !found || err != nil || !parsed.Addr().IsLoopback() {
+			return errors.New("invalid loopback readiness address")
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+		if err != nil {
+			return err
+		}
+		client := &http.Client{Timeout: 1500 * time.Millisecond, Transport: &http.Transport{DisableKeepAlives: true},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		res, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusNoContent {
+			return errors.New("gateway is not ready")
+		}
+		return nil
+	}
 	target, err := netip.ParseAddrPort(address)
 	if err != nil || !target.Addr().IsLoopback() || target.Port() == 0 {
 		return errors.New("probe requires a literal loopback IP and port")

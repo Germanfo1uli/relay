@@ -1,0 +1,81 @@
+name: Relay Windows x64
+
+on:
+  push:
+    branches: [windows-port]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relay-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '26'
+      - name: Set up Rust and pnpm
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup default 1.100.1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm install --global pnpm@11.25.0
+      - name: Test Go tunnel core
+        run: |
+          go test ./...
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go vet ./...
+      - name: Build Windows installer
+        working-directory: apps/desktop
+        run: |
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pnpm lint
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pnpm sidecar
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node node_modules/@tauri-apps/cli/tauri.js build --bundles nsis -- --locked
+      - name: Install and verify Relay with WebView2
+        run: |
+          $items = @(Get-ChildItem apps/desktop/src-tauri/target/release/bundle/nsis -Filter '*-setup.exe')
+          if ($items.Count -ne 1) { throw "Expected one NSIS package" }
+          $install = Join-Path $env:RUNNER_TEMP 'relay-windows-test'
+          $installer = Start-Process -FilePath $items[0].FullName -ArgumentList @('/S', "/D=$install") -PassThru -Wait
+          if ($installer.ExitCode) { throw "NSIS returned $($installer.ExitCode)" }
+          node tests/desktop-windows.mjs $install "$env:RUNNER_TEMP/relay-evidence"
+      - name: Collect installer and verification files
+        if: always()
+        run: |
+          New-Item -ItemType Directory -Force windows-output | Out-Null
+          $build = 'apps/desktop/src-tauri/target/release/bundle/nsis'
+          if (Test-Path $build) {
+            Copy-Item "$build/*-setup.exe" windows-output
+            $lines = Get-ChildItem windows-output -Filter '*.exe' | ForEach-Object {
+              "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $($_.Name)"
+            }
+            $lines | Set-Content -Encoding utf8NoBOM windows-output/SHA256SUMS
+          }
+          $evidence = "$env:RUNNER_TEMP/relay-evidence"
+          if (Test-Path $evidence) { Copy-Item "$evidence/*" windows-output }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: relay-windows-x64
+          path: windows-output
+          if-no-files-found: warn

@@ -1,12 +1,18 @@
 use crate::{Desktop, discovery, quick, show};
 use serde::Deserialize;
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::fs::OpenOptions;
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
 use std::path::Path;
 use std::sync::mpsc;
+#[cfg(unix)]
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 
@@ -19,6 +25,7 @@ struct Request {
     port: u16,
 }
 
+#[cfg(unix)]
 pub fn start(app: &AppHandle, directory: &Path) -> std::io::Result<()> {
     let path = directory.join("control.sock");
     if path.as_os_str().as_encoded_bytes().len() >= 103 {
@@ -51,28 +58,30 @@ pub fn start(app: &AppHandle, directory: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn exchange(app: &AppHandle, mut stream: UnixStream) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let request = {
-        let mut reader = BufReader::with_capacity(256, (&stream).take(257));
-        let mut frame = Vec::new();
-        reader.read_until(b'\n', &mut frame)?;
-        if frame.len() <= 256 && frame.last() == Some(&b'\n') {
-            serde_json::from_slice::<Request>(&frame).ok()
-        } else {
-            None
-        }
+    let mut reader = BufReader::with_capacity(256, (&stream).take(257));
+    let mut frame = Vec::new();
+    reader.read_until(b'\n', &mut frame)?;
+    serde_json::to_writer(&mut stream, &reply(app, &frame))?;
+    stream.write_all(b"\n")
+}
+
+fn reply(app: &AppHandle, frame: &[u8]) -> Value {
+    let request = if frame.len() <= 256 && frame.last() == Some(&b'\n') {
+        serde_json::from_slice::<Request>(frame).ok()
+    } else {
+        None
     };
-    let reply = match request {
+    match request {
         Some(request) if request.version == 1 => match dispatch(app, request) {
             Ok(value) => json!({ "result": value }),
             Err(error) => json!({ "error": error }),
         },
         _ => json!({ "error": "invalidRequest" }),
-    };
-    serde_json::to_writer(&mut stream, &reply)?;
-    stream.write_all(b"\n")
+    }
 }
 
 fn dispatch(app: &AppHandle, request: Request) -> crate::model::Result<Value> {
@@ -132,6 +141,7 @@ fn confirm(app: &AppHandle, language: &str, port: u16) -> crate::model::Result<b
     receive.recv().map_err(|_| "nativeDialog")?
 }
 
+#[cfg(unix)]
 fn native_confirm(port: u16, russian: bool) -> crate::model::Result<bool> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn};
@@ -163,3 +173,13 @@ fn native_confirm(port: u16, russian: bool) -> crate::model::Result<bool> {
     dialog.addButtonWithTitle(&NSString::from_str(cancel));
     Ok(dialog.runModal() == NSAlertFirstButtonReturn)
 }
+
+#[cfg(windows)]
+#[path = "control_windows.rs"]
+mod windows;
+#[cfg(windows)]
+use windows::native_confirm;
+#[cfg(windows)]
+pub use windows::start;
+#[cfg(windows)]
+pub(crate) use windows::wide;

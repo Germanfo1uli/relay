@@ -24,6 +24,13 @@ const COMMANDS: &[&str] = &[
     "quick_recording",
     "managed_sign_in",
     "managed_publish",
+    "hosting_action",
+    "hosting_folder",
+    "hosting_link",
+    "preview_plan",
+    "preview_run",
+    "preview_stop",
+    "preview_status",
 ];
 
 fn main() {
