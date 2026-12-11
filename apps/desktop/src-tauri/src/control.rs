@@ -125,6 +125,10 @@ fn dispatch(app: &AppHandle, request: Request) -> crate::model::Result<Value> {
             quick::start(app, &state, port, true, "cloudflare")?;
             Ok(json!({"status":"connecting", "port":port}))
         }
+        "focus" => {
+            show(app);
+            Ok(json!({"status":"shown"}))
+        }
         _ => Err("invalidRequest"),
     }
 }
@@ -141,7 +145,7 @@ fn confirm(app: &AppHandle, language: &str, port: u16) -> crate::model::Result<b
     receive.recv().map_err(|_| "nativeDialog")?
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 fn native_confirm(port: u16, russian: bool) -> crate::model::Result<bool> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn};
@@ -183,3 +187,30 @@ use windows::native_confirm;
 pub use windows::start;
 #[cfg(windows)]
 pub(crate) use windows::wide;
+
+#[cfg(target_os = "linux")]
+#[path = "control_linux.rs"]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::native_confirm;
+
+#[cfg(target_os = "linux")]
+pub fn focus_existing(directory: &Path) -> bool {
+    let Ok(mut stream) = UnixStream::connect(directory.join("control.sock")) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+    if stream
+        .write_all(b"{\"version\":1,\"action\":\"focus\"}\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut response = String::new();
+    let mut reader = BufReader::new(stream.take(512));
+    if reader.read_line(&mut response).is_err() {
+        return false;
+    }
+    response.contains("\"result\"")
+}

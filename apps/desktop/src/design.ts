@@ -1,5 +1,5 @@
 import type { Language } from "./api";
-import { windowsDesktop } from "./platform";
+import { linuxDesktop, windowsDesktop } from "./platform";
 
 const english = {
   welcomeTitle: "Your local app, reachable.",
@@ -18,9 +18,9 @@ const english = {
   verifyOk: "Secure connection verified",
   verifyDesc: "Relay checks the hostname, TLS certificate, and Gateway health.",
   device: "Register device",
-  deviceDesc: `Enter the tunnel name reserved on your Gateway. Relay stores the token in ${windowsDesktop ? "Windows Credential Manager" : "macOS Keychain"}.`,
+  deviceDesc: `Enter the tunnel name reserved on your Gateway. Relay stores the token in ${windowsDesktop ? "Windows Credential Manager" : linuxDesktop ? "the system keyring (Secret Service)" : "macOS Keychain"}.`,
   deviceKey: "Store device token",
-  deviceReady: windowsDesktop ? "Token stored in Credential Manager" : "Token stored in Keychain",
+  deviceReady: windowsDesktop ? "Token stored in Credential Manager" : linuxDesktop ? "Token stored in system keyring" : "Token stored in Keychain",
   first: "Publish a service",
   firstDesc: "Choose the local service and confirm public access.",
   ready: "Your tunnel is live",
@@ -73,9 +73,9 @@ const russian: Record<keyof typeof english, string> = {
   verifyOk: "Защищённое соединение проверено",
   verifyDesc: "Relay проверяет имя хоста, сертификат TLS и доступность шлюза.",
   device: "Регистрация устройства",
-  deviceDesc: `Укажите имя, зарезервированное на шлюзе. Relay сохранит токен в ${windowsDesktop ? "Диспетчере учётных данных Windows" : "Связке ключей macOS"}.`,
+  deviceDesc: `Укажите имя, зарезервированное на шлюзе. Relay сохранит токен в ${windowsDesktop ? "Диспетчере учётных данных Windows" : linuxDesktop ? "системной связке ключей (Secret Service)" : "Связке ключей macOS"}.`,
   deviceKey: "Сохранить токен устройства",
-  deviceReady: windowsDesktop ? "Токен в Диспетчере учётных данных" : "Токен в Связке ключей",
+  deviceReady: windowsDesktop ? "Токен в Диспетчере учётных данных" : linuxDesktop ? "Токен в системной связке ключей" : "Токен в Связке ключей",
   first: "Публикация сервиса",
   firstDesc: "Выберите локальный сервис и подтвердите публичный доступ.",
   ready: "Туннель доступен",

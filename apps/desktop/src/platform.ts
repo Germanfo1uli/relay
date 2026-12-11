@@ -1,2 +1,5 @@
-export const windowsDesktop = typeof navigator !== "undefined" && /^Win/.test(navigator.platform);
-export const shortcutModifier = windowsDesktop ? "Ctrl" : "⌘";
+const platform = typeof navigator !== "undefined" ? navigator.platform : "";
+export const windowsDesktop = /^Win/.test(platform);
+export const linuxDesktop = /Linux/.test(platform);
+export const macDesktop = /^Mac/.test(platform);
+export const shortcutModifier = macDesktop ? "⌘" : "Ctrl";

@@ -1,0 +1,19 @@
+{
+  "bundle": {
+    "targets": ["deb", "rpm", "appimage"],
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/256x256.png", "icons/icon.png"],
+    "externalBin": ["binaries/relay-agent", "binaries/relay-cloudflared"],
+    "linux": {
+      "deb": {
+        "depends": ["libayatana-appindicator3-1", "libdbus-1-3"],
+        "section": "devel"
+      },
+      "rpm": {
+        "depends": ["libayatana-appindicator-gtk3", "dbus-libs"]
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    }
+  }
+}

@@ -149,3 +149,9 @@ mod tests {
 mod windows;
 #[cfg(windows)]
 pub use windows::{prompt, read, remove, save};
+
+#[cfg(target_os = "linux")]
+#[path = "secrets_linux.rs"]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{prompt, read, remove, save};

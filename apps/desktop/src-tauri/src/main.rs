@@ -330,7 +330,7 @@ fn set_layout(window: tauri::WebviewWindow, compact: bool) -> Result<()> {
     } else {
         (1160.0, 750.0)
     };
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if let Some(monitor) = window
         .current_monitor()
         .ok()
@@ -655,6 +655,26 @@ fn changed(app: &AppHandle) {
     let _ = app.emit_to("main", CHANGED, ());
 }
 
+#[cfg(target_os = "linux")]
+fn clipboard(address: &str) -> Result<()> {
+    static CLIPBOARD: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
+    let mut guard = CLIPBOARD.lock().map_err(|_| "clipboard")?;
+    if guard.is_none() {
+        *guard = Some(arboard::Clipboard::new().map_err(|_| "clipboard")?);
+    }
+    if guard
+        .as_mut()
+        .ok_or("clipboard")?
+        .set_text(address)
+        .is_err()
+    {
+        *guard = None;
+        return Err("clipboard");
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
 fn clipboard(address: &str) -> Result<()> {
     arboard::Clipboard::new()
         .and_then(|mut clipboard| clipboard.set_text(address))
@@ -787,6 +807,15 @@ fn quit(app: &AppHandle) {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none()
+        && std::path::Path::new("/proc/driver/nvidia/version").exists()
+    {
+        // SAFETY: invoked at process startup before spawning threads.
+        unsafe {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        }
+    }
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -804,6 +833,10 @@ fn main() {
             {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+            }
+            #[cfg(target_os = "linux")]
+            if control::focus_existing(&path) {
+                std::process::exit(0);
             }
             let store = Store::open(&path.join("relay.sqlite3")).map_err(std::io::Error::other)?;
             let settings = store.settings().map_err(std::io::Error::other)?;
@@ -823,7 +856,7 @@ fn main() {
             let tray = tray.icon_templated(tauri::image::Image::from_bytes(include_bytes!(
                 "../icons/tray.png"
             ))?);
-            #[cfg(windows)]
+            #[cfg(not(target_os = "macos"))]
             let tray = tray.icon(tauri::image::Image::from_bytes(include_bytes!(
                 "../icons/32x32.png"
             ))?);

@@ -46,8 +46,9 @@ if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
     (OUT / "tray.png").write_bytes(render(36, tray=True))
     cache = {size: render(size) for size in (16, 32, 64, 128, 256, 512, 1024)}
-    for size in (32, 128):
+    for size in (32, 128, 256):
         (OUT / f"{size}x{size}.png").write_bytes(cache[size])
+    (OUT / "icon.png").write_bytes(cache[512])
     chunks = b"".join(tag + struct.pack(">I", len(cache[size]) + 8) + cache[size]
                       for tag, size in [(b"ic07", 128), (b"ic08", 256), (b"ic09", 512), (b"ic10", 1024)])
     (OUT / "icon.icns").write_bytes(b"icns" + struct.pack(">I", len(chunks) + 8) + chunks)

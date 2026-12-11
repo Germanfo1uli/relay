@@ -16,7 +16,7 @@ func controlSocket() (string, error) {
 	if path := os.Getenv("RELAY_DESKTOP_SOCKET"); path != "" && filepath.IsAbs(path) {
 		return path, nil
 	}
-	directory, err := os.UserConfigDir()
+	directory, err := desktopDataDir()
 	if err != nil {
 		return "", err
 	}

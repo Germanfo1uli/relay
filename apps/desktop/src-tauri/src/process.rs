@@ -40,10 +40,14 @@ fn binary(name: &str, missing: &'static str) -> Result<PathBuf> {
             "aarch64-pc-windows-msvc"
         } else if cfg!(windows) {
             "x86_64-pc-windows-msvc"
-        } else if cfg!(target_arch = "aarch64") {
+        } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             "aarch64-apple-darwin"
-        } else {
+        } else if cfg!(target_os = "macos") {
             "x86_64-apple-darwin"
+        } else if cfg!(target_arch = "aarch64") {
+            "aarch64-unknown-linux-gnu"
+        } else {
+            "x86_64-unknown-linux-gnu"
         };
         let local = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("binaries")
@@ -69,6 +73,24 @@ fn launch(handshake: &impl Serialize) -> Result<Launched> {
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("APPIMAGE").is_some() {
+        for key in [
+            "LD_LIBRARY_PATH",
+            "LD_PRELOAD",
+            "GIO_MODULE_DIR",
+            "GDK_PIXBUF_MODULE_FILE",
+            "GTK_PATH",
+            "GTK_DATA_PREFIX",
+            "GTK_EXE_PREFIX",
+            "GSETTINGS_SCHEMA_DIR",
+            "PYTHONHOME",
+            "PYTHONPATH",
+            "PERLLIB",
+        ] {
+            command.env_remove(key);
+        }
     }
     let stderr = if std::env::var("RELAY_HMR_TRACE").as_deref() == Ok("true") {
         Stdio::inherit()
@@ -115,11 +137,17 @@ pub fn share(gateway: &Gateway, tunnel: &Tunnel, token: &str) -> Result<Launched
     })
 }
 
+const CLOUDFLARED: &str = if cfg!(target_os = "linux") {
+    "relay-cloudflared"
+} else {
+    "cloudflared"
+};
+
 pub fn quick(port: u16, provider: &str) -> Result<Launched> {
     let binary_path;
     let (action, cloudflared) = match provider {
         "cloudflare" => {
-            binary_path = binary("cloudflared", "quickMissing")?;
+            binary_path = binary(CLOUDFLARED, "quickMissing")?;
             ("quick", binary_path.to_str().ok_or("quickMissing")?)
         }
         "pinggy" => ("pinggy", ""),

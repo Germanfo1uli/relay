@@ -3,7 +3,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -46,7 +46,13 @@ mod windows;
 #[cfg(windows)]
 use windows::listeners;
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
+#[path = "discovery_linux.rs"]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::listeners;
+
+#[cfg(target_os = "macos")]
 fn listeners() -> Result<BTreeMap<u16, Service>> {
     let output = Command::new("/usr/sbin/lsof")
         .args(["-w", "-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-Fpcn"])
@@ -58,7 +64,7 @@ fn listeners() -> Result<BTreeMap<u16, Service>> {
     Ok(parse_listeners(&String::from_utf8_lossy(&output.stdout)))
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 fn parse_listeners(output: &str) -> BTreeMap<u16, Service> {
     let mut result = BTreeMap::new();
     let mut pid = None;
@@ -178,7 +184,7 @@ fn probe(mut service: Service) -> Option<Service> {
     Some(service)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 
