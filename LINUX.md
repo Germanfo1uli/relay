@@ -1,10 +1,10 @@
-# Relay 0.5.0 для Linux
+# Relay 0.6.2 для Linux
 
-Версия рассчитана на Linux x86_64 и aarch64: Ubuntu 22.04+, Debian 12+, Fedora 39+, Arch Linux и совместимые дистрибутивы. Приложение собирается в форматах `.deb`, `.rpm` и `.AppImage`. Внутренние экраны, темы, языки, проекты, публикации и обучение используют тот же интерфейс Relay, что и на macOS и Windows. Клавиатурные сочетания используют `Ctrl`.
+Версия рассчитана на Linux x86_64 и aarch64: Ubuntu 22.04+, Debian 12+, Fedora 39+, Arch Linux и совместимые дистрибутивы. В GitHub Releases публикуются пакеты `.deb` и `.AppImage` для `amd64` и `arm64` (при локальной сборке также поддерживается `.rpm`). Внутренние экраны, темы, языки, проекты, публикации, автоматический экспорт Next.js, выбор поддоменов Relay Cloud (`RELAY_CLOUD_URL`) и обучение используют тот же интерфейс Relay, что и на macOS и Windows. Клавиатурные сочетания используют `Ctrl`.
 
 ## Зависимости и системный трей
 
-- **WebKitGTK 4.1 и GTK 3** — отрисовка окна и системных диалогов подтверждения и ввода токена.
+- **WebKitGTK 4.1 и GTK 3** — отрисовка окна и системных модальных диалогов подтверждения и ввода токена, привязанных к главному окну.
 - **Ayatana AppIndicator (`libayatana-appindicator3-1` / `libayatana-appindicator-gtk3`)** — значок системного трея. В GNOME Shell для отображения трея требуется расширение AppIndicator (например, *AppIndicator and KStatusNotifierItem Support*). Если трей недоступен, повторный запуск `relay-desktop` переводит фокус на уже открытое окно.
 - **Secret Service (`org.freedesktop.secrets`)** — системная связка ключей для токенов устройств (GNOME Keyring, KWallet, KeePassXC с включённой интеграцией Secret Service). Провайдер должен быть запущен и разблокирован.
 - На системах с проприетарным драйвером NVIDIA при отсутствии переменной `WEBKIT_DISABLE_DMABUF_RENDERER` приложение автоматически выставляет `WEBKIT_DISABLE_DMABUF_RENDERER=1` до инициализации WebKitGTK.

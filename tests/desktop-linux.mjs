@@ -61,7 +61,7 @@ async function hasTool(name) {
 }
 
 try {
-  assert.match((await exec(cli, ["--help"])).stdout, /Relay 0\.5/);
+  assert.match((await exec(cli, ["--help"])).stdout, /^Relay 0\.6\.2/);
   assert.match((await exec(cloudflared, ["--version"])).stdout, /^cloudflared version 2026\.11\.2/);
   results.installedBinaries = true;
 

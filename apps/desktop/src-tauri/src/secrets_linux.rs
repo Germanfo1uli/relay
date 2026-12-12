@@ -36,7 +36,7 @@ pub fn remove(server: &str, name: &str) -> Result<()> {
 }
 
 pub fn prompt(
-    _window: Option<&tauri::WebviewWindow>,
+    window: Option<&tauri::WebviewWindow>,
     language: &str,
     name: &str,
 ) -> Result<Option<Zeroizing<String>>> {
@@ -76,16 +76,21 @@ pub fn prompt(
     };
     let cancel_label = if russian { "Отмена" } else { "Cancel" };
 
+    let parent = window.and_then(|win| win.gtk_window().ok());
     let dialog = gtk::Dialog::with_buttons(
         Some(title),
-        None::<&gtk::Window>,
+        parent.as_ref(),
         gtk::DialogFlags::MODAL,
         &[
             (cancel_label, gtk::ResponseType::Cancel),
             (save_label, gtk::ResponseType::Accept),
         ],
     );
-    dialog.set_position(gtk::WindowPosition::Center);
+    dialog.set_position(if parent.is_some() {
+        gtk::WindowPosition::CenterOnParent
+    } else {
+        gtk::WindowPosition::Center
+    });
     dialog.set_keep_above(true);
     dialog.set_resizable(false);
     dialog.set_default_response(gtk::ResponseType::Accept);

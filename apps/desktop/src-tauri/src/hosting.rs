@@ -86,9 +86,7 @@ pub fn hosting_link(app: AppHandle, address: String, copy: bool) -> Result<()> {
         return Err("invalidSite");
     }
     if copy {
-        arboard::Clipboard::new()
-            .and_then(|mut board| board.set_text(address))
-            .map_err(|_| "clipboard")
+        crate::clipboard(&address)
     } else {
         app.opener()
             .open_url(address, None::<&str>)

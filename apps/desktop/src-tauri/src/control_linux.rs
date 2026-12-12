@@ -1,7 +1,7 @@
 use gtk::prelude::*;
 
 pub(super) fn native_confirm(
-    _window: Option<&tauri::WebviewWindow>,
+    window: Option<&tauri::WebviewWindow>,
     port: u16,
     russian: bool,
 ) -> crate::model::Result<bool> {
@@ -25,15 +25,20 @@ pub(super) fn native_confirm(
         )
     };
 
+    let parent = window.and_then(|win| win.gtk_window().ok());
     let dialog = gtk::MessageDialog::new(
-        None::<&gtk::Window>,
+        parent.as_ref(),
         gtk::DialogFlags::MODAL,
         gtk::MessageType::Warning,
         gtk::ButtonsType::None,
         title,
     );
     dialog.set_secondary_text(Some(&body));
-    dialog.set_position(gtk::WindowPosition::Center);
+    dialog.set_position(if parent.is_some() {
+        gtk::WindowPosition::CenterOnParent
+    } else {
+        gtk::WindowPosition::Center
+    });
     dialog.set_keep_above(true);
     dialog.add_button(cancel, gtk::ResponseType::Cancel);
     dialog.add_button(allow, gtk::ResponseType::Accept);
