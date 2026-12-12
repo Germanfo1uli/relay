@@ -232,6 +232,7 @@ jobs:
             imagemagick \
             dbus-x11 \
             gnome-keyring \
+            rpm \
             jq
       - name: Set up Rust and pnpm
         run: |
@@ -256,18 +257,20 @@ jobs:
         run: |
           cargo test --locked
           dbus-run-session -- sh -c 'echo -n relay-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null && cargo test --locked secret_service -- --ignored'
-      - name: Build Linux deb and AppImage packages
+      - name: Build Linux deb, rpm and AppImage packages
         working-directory: apps/desktop
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
         run: |
-          node node_modules/@tauri-apps/cli/tauri.js build --bundles deb,appimage -- --locked
+          node node_modules/@tauri-apps/cli/tauri.js build --bundles deb,rpm,appimage -- --locked
       - name: Verify package contents
         run: |
           shopt -s nullglob
           debs=(apps/desktop/src-tauri/target/release/bundle/deb/*.deb)
+          rpms=(apps/desktop/src-tauri/target/release/bundle/rpm/*.rpm)
           appimages=(apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage)
           test "${#debs[@]}" -eq 1
+          test "${#rpms[@]}" -eq 1
           test "${#appimages[@]}" -eq 1
           test -s "${appimages[0]}"
           deb_contents="$(dpkg-deb -c "${debs[0]}")"
@@ -276,6 +279,10 @@ jobs:
           echo "$deb_contents" | grep -q 'usr/bin/relay-cloudflared'
           echo "$deb_contents" | grep -q '\.desktop$'
           dpkg-deb -f "${debs[0]}" Depends | grep -q 'libayatana-appindicator3-1'
+          rpm_contents="$(rpm -qpl "${rpms[0]}")"
+          echo "$rpm_contents" | grep -q '/usr/bin/relay-desktop'
+          echo "$rpm_contents" | grep -q '/usr/bin/relay-agent'
+          echo "$rpm_contents" | grep -q '/usr/bin/relay-cloudflared'
       - name: Install deb and run smoke test
         run: |
           shopt -s nullglob
@@ -287,11 +294,14 @@ jobs:
           shopt -s nullglob
           version="$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)"
           debs=(apps/desktop/src-tauri/target/release/bundle/deb/*.deb)
+          rpms=(apps/desktop/src-tauri/target/release/bundle/rpm/*.rpm)
           appimages=(apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage)
           test "${#debs[@]}" -eq 1
+          test "${#rpms[@]}" -eq 1
           test "${#appimages[@]}" -eq 1
           mkdir -p linux-release
           cp "${debs[0]}" "linux-release/Relay-${version}-Cloud-Linux-${{ matrix.deb }}.deb"
+          cp "${rpms[0]}" "linux-release/Relay-${version}-Cloud-Linux-${{ matrix.deb }}.rpm"
           cp "${appimages[0]}" "linux-release/Relay-${version}-Cloud-Linux-${{ matrix.deb }}.AppImage"
           chmod +x "linux-release/Relay-${version}-Cloud-Linux-${{ matrix.deb }}.AppImage"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -358,8 +368,10 @@ jobs:
             cd release-assets
             LC_ALL=C sha256sum \
               "Relay-${VERSION}-Cloud-Linux-amd64.deb" \
+              "Relay-${VERSION}-Cloud-Linux-amd64.rpm" \
               "Relay-${VERSION}-Cloud-Linux-amd64.AppImage" \
               "Relay-${VERSION}-Cloud-Linux-arm64.deb" \
+              "Relay-${VERSION}-Cloud-Linux-arm64.rpm" \
               "Relay-${VERSION}-Cloud-Linux-arm64.AppImage" \
               > SHA256SUMS-Linux.txt
           )
@@ -369,8 +381,10 @@ jobs:
             "Relay-${VERSION}-Cloud-Windows-x64-Setup.exe" \
             "SHA256SUMS-Windows.txt" \
             "Relay-${VERSION}-Cloud-Linux-amd64.deb" \
+            "Relay-${VERSION}-Cloud-Linux-amd64.rpm" \
             "Relay-${VERSION}-Cloud-Linux-amd64.AppImage" \
             "Relay-${VERSION}-Cloud-Linux-arm64.deb" \
+            "Relay-${VERSION}-Cloud-Linux-arm64.rpm" \
             "Relay-${VERSION}-Cloud-Linux-arm64.AppImage" \
             "SHA256SUMS-Linux.txt"; do
             test -s "release-assets/$asset"
@@ -382,5 +396,5 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --verify-tag \
               --title "Relay ${VERSION} — Cloud" \
-              --notes "Relay Cloud ${VERSION} desktop installers for macOS arm64 (.dmg), Windows x64 (.exe), and Linux amd64/arm64 (.deb, .AppImage)."
+              --notes "Relay Cloud ${VERSION} desktop installers for macOS arm64 (.dmg), Windows x64 (.exe), and Linux amd64/arm64 (.deb, .rpm, .AppImage)."
           fi

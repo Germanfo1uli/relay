@@ -1,6 +1,6 @@
 # Relay 0.6.2 для Linux
 
-Версия рассчитана на Linux x86_64 и aarch64: Ubuntu 22.04+, Debian 12+, Fedora 39+, Arch Linux и совместимые дистрибутивы. В GitHub Releases публикуются пакеты `.deb` и `.AppImage` для `amd64` и `arm64` (при локальной сборке также поддерживается `.rpm`). Внутренние экраны, темы, языки, проекты, публикации, автоматический экспорт Next.js, выбор поддоменов Relay Cloud (`RELAY_CLOUD_URL`) и обучение используют тот же интерфейс Relay, что и на macOS и Windows. Клавиатурные сочетания используют `Ctrl`.
+Версия рассчитана на Linux x86_64 и aarch64: Ubuntu 22.04+, Debian 12+, Fedora 39+, Arch Linux и совместимые дистрибутивы. В GitHub Releases публикуются пакеты `.deb`, `.rpm` и `.AppImage` для `amd64` и `arm64`. Внутренние экраны, темы, языки, проекты, публикации, автоматический экспорт Next.js, выбор поддоменов Relay Cloud (`RELAY_CLOUD_URL`) и обучение используют тот же интерфейс Relay, что и на macOS и Windows. Клавиатурные сочетания используют `Ctrl`.
 
 ## Зависимости и системный трей
 
@@ -56,4 +56,4 @@ node node_modules/@tauri-apps/cli/tauri.js build --bundles deb,rpm,appimage -- -
 
 ## CI, релизы и подпись пакетов
 
-Сборка GitHub Actions (`.github/workflows/desktop.yml`) собирает `.deb` и `.AppImage` для `amd64` (`ubuntu-24.04`) и `arm64` (`ubuntu-24.04-arm`) с `RELAY_CLOUD_URL` (по умолчанию `https://relayhost.ru`), прогоняет тесты Go, Rust (включая интеграционный тест Secret Service под `dbus-run-session` + `gnome-keyring-daemon`), проверяет состав пакетов, устанавливает `.deb` и выполняет smoke-тест `tests/desktop-linux.mjs` под `xvfb-run`. При пуше тега `v*` (или ручном запуске `workflow_dispatch` с указанием `release_tag`) workflow публикует `Relay-<version>-Cloud-Linux-{amd64,arm64}.{deb,AppImage}` и `SHA256SUMS-Linux.txt` в GitHub Releases рядом со сборками macOS и Windows. Криптографическая подпись `.deb`/`.AppImage` в проекте пока отсутствует.
+Сборка GitHub Actions (`.github/workflows/desktop.yml`) собирает `.deb`, `.rpm` и `.AppImage` для `amd64` (`ubuntu-24.04`) и `arm64` (`ubuntu-24.04-arm`) с `RELAY_CLOUD_URL` (по умолчанию `https://relayhost.ru`), прогоняет тесты Go, Rust (включая интеграционный тест Secret Service под `dbus-run-session` + `gnome-keyring-daemon`), проверяет состав пакетов, устанавливает `.deb` и выполняет smoke-тест `tests/desktop-linux.mjs` под `xvfb-run`. При пуше тега `v*` (или ручном запуске `workflow_dispatch` с указанием `release_tag`) workflow публикует `Relay-<version>-Cloud-Linux-{amd64,arm64}.{deb,rpm,AppImage}` и `SHA256SUMS-Linux.txt` в GitHub Releases рядом со сборками macOS и Windows. Криптографическая подпись `.deb`/`.rpm`/`.AppImage` в проекте пока отсутствует.
