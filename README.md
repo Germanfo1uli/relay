@@ -56,7 +56,7 @@ RELAY_TOKEN_FILE=/path/to/device-token bin/relay share 3000 \
 
 ## Документация
 
-- [Развёртывание, DNS, HTTPS и восстановление](DEPLOYMENT.md)
+- [Развёртывание, DNS, HTTPS, почта (`RELAY_MAIL_*`) и восстановление](DEPLOYMENT.md)
 - [Архитектура и ограничения Phase 1](ARCHITECTURE.md)
 - [Сетевой протокол](packages/protocol/README.md)
 - [Результаты измерений](BENCHMARKS.md)

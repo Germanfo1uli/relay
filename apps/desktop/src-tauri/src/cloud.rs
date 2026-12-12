@@ -3,6 +3,7 @@ use crate::{
     model::{Result, TunnelInput},
     native_token, process, save_token, secrets, start,
 };
+use serde::Serialize;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 use zeroize::Zeroizing;
@@ -198,93 +199,299 @@ fn publish(app: &AppHandle, port: u16, address: &str) -> Result<i64> {
     Ok(id)
 }
 
-#[tauri::command]
-pub async fn account_sign_in(
-    app: AppHandle,
-    login: String,
-    password: String,
-    register: bool,
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthCooldown {
+    pub cooldown_seconds: u16,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginChallenge {
+    pub challenge_token: String,
+    pub cooldown_seconds: u16,
+}
+
+fn resolve_account_gateway(
+    state: &Desktop,
+) -> Result<(crate::model::Gateway, crate::model::Gateway)> {
+    let original = {
+        let inner = state.lock()?;
+        if inner.any_active() || inner.quick.active() {
+            return Err("stopBeforeChange");
+        }
+        let settings = inner.store.settings()?;
+        if settings.account.is_some() {
+            return Err("signOutBeforeGateway");
+        }
+        settings.gateway
+    };
+    let gateway = if original.server.is_empty() {
+        default_gateway()?.validated()?
+    } else {
+        original.clone().validated()?
+    };
+    Ok((original, gateway))
+}
+
+fn complete_account_session(
+    app: &AppHandle,
+    original: &crate::model::Gateway,
+    gateway: &crate::model::Gateway,
+    session: Zeroizing<String>,
 ) -> Result<()> {
+    let state = app.state::<Desktop>();
+    let result = (|| {
+        let profile = process::managed(gateway, "cloud-profile", &session, "")?
+            .profile
+            .ok_or("managedUnavailable")?;
+        if !matches!(profile.role.as_str(), "user" | "admin") {
+            return Err("managedUnavailable");
+        }
+        let tunnels = process::managed(gateway, "cloud-tunnels", &session, "")?.tunnels;
+        let mut inner = state.lock()?;
+        let mut settings = inner.store.settings()?;
+        if settings.gateway != *original || settings.account.is_some() || inner.quitting {
+            return Err("invalidServer");
+        }
+        if inner.any_active() || inner.quick.active() {
+            return Err("stopBeforeChange");
+        }
+        let old = secrets::read(&gateway.server, SESSION).ok();
+        inner.store.adopt_account_tunnels(
+            &gateway.server,
+            profile.owner_key(),
+            &tunnels
+                .into_iter()
+                .map(|tunnel| tunnel.name)
+                .collect::<Vec<_>>(),
+        )?;
+        inner.store.save_credential(&gateway.server, SESSION)?;
+        secrets::save(&gateway.server, SESSION, &session)?;
+        settings.gateway = gateway.clone();
+        settings.managed_gateway = true;
+        settings.account = Some(profile);
+        settings.account_gateway = true;
+        if let Err(error) = inner.store.save_settings(&settings) {
+            if let Some(old) = old {
+                let _ = secrets::save(&gateway.server, SESSION, &old);
+            } else {
+                let _ = secrets::remove(&gateway.server, SESSION);
+            }
+            return Err(error);
+        }
+        inner.activity.clear();
+        inner.runs.clear();
+        inner.quick = Default::default();
+        drop(inner);
+        changed(app);
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = process::managed(gateway, "cloud-signout", &session, "");
+    }
+    result
+}
+
+#[tauri::command]
+pub async fn account_register(
+    app: AppHandle,
+    email: String,
+    username: String,
+    password: String,
+) -> Result<AuthCooldown> {
     let password = Zeroizing::new(password);
-    if login.len() > 32 || password.len() > 256 {
+    if email.len() > 254 || username.chars().count() > 32 || password.len() > 256 {
         return Err("invalidCredentials");
     }
     tauri::async_runtime::spawn_blocking(move || {
         let _operation = ALLOCATE.lock().map_err(|_| "managedUnavailable")?;
-        let state = app.state::<Desktop>();
-        let original = {
-            let inner = state.lock()?;
-            if inner.any_active() || inner.quick.active() {
-                return Err("stopBeforeChange");
-            }
-            let settings = inner.store.settings()?;
-            if settings.account.is_some() {
-                return Err("signOutBeforeGateway");
-            }
-            settings.gateway
-        };
-        let gateway = if original.server.is_empty() {
-            default_gateway()?.validated()?
-        } else {
-            original.clone().validated()?
-        };
-        let action = if register {
-            "cloud-register"
-        } else {
-            "cloud-login"
-        };
-        let reply = process::managed(&gateway, action, &password, &login)?;
+        let (_, gateway) = resolve_account_gateway(&app.state::<Desktop>())?;
+        let reply = process::managed_auth(
+            &gateway,
+            "cloud-register",
+            email.trim(),
+            username.trim(),
+            &password,
+            "",
+            "",
+        )?;
+        Ok(AuthCooldown {
+            cooldown_seconds: reply.cooldown_seconds.unwrap_or(60),
+        })
+    })
+    .await
+    .map_err(|_| "managedUnavailable")?
+}
+
+#[tauri::command]
+pub async fn account_register_verify(
+    app: AppHandle,
+    email: String,
+    code: String,
+) -> Result<()> {
+    if email.len() > 254 || code.trim().len() != 6 {
+        return Err("invalidCode");
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = ALLOCATE.lock().map_err(|_| "managedUnavailable")?;
+        let (original, gateway) = resolve_account_gateway(&app.state::<Desktop>())?;
+        let reply = process::managed_auth(
+            &gateway,
+            "cloud-register-verify",
+            email.trim(),
+            "",
+            "",
+            code.trim(),
+            "",
+        )?;
         let session = Zeroizing::new(reply.session.ok_or("managedUnavailable")?);
-        let result = (|| {
-            let profile = process::managed(&gateway, "cloud-profile", &session, "")?
-                .profile
-                .ok_or("managedUnavailable")?;
-            if !matches!(profile.role.as_str(), "user" | "admin") {
-                return Err("managedUnavailable");
-            }
-            let tunnels = process::managed(&gateway, "cloud-tunnels", &session, "")?.tunnels;
-            let mut inner = state.lock()?;
-            let mut settings = inner.store.settings()?;
-            if settings.gateway != original || settings.account.is_some() || inner.quitting {
-                return Err("invalidServer");
-            }
-            if inner.any_active() || inner.quick.active() {
-                return Err("stopBeforeChange");
-            }
-            let old = secrets::read(&gateway.server, SESSION).ok();
-            inner.store.adopt_account_tunnels(
-                &gateway.server,
-                &profile.login,
-                &tunnels
-                    .into_iter()
-                    .map(|tunnel| tunnel.name)
-                    .collect::<Vec<_>>(),
-            )?;
-            inner.store.save_credential(&gateway.server, SESSION)?;
-            secrets::save(&gateway.server, SESSION, &session)?;
-            settings.gateway = gateway.clone();
-            settings.managed_gateway = true;
-            settings.account = Some(profile);
-            settings.account_gateway = true;
-            if let Err(error) = inner.store.save_settings(&settings) {
-                if let Some(old) = old {
-                    let _ = secrets::save(&gateway.server, SESSION, &old);
-                } else {
-                    let _ = secrets::remove(&gateway.server, SESSION);
-                }
-                return Err(error);
-            }
-            inner.activity.clear();
-            inner.runs.clear();
-            inner.quick = Default::default();
-            drop(inner);
-            changed(&app);
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = process::managed(&gateway, "cloud-signout", &session, "");
-        }
-        result
+        complete_account_session(&app, &original, &gateway, session)
+    })
+    .await
+    .map_err(|_| "managedUnavailable")?
+}
+
+#[tauri::command]
+pub async fn account_register_resend(app: AppHandle, email: String) -> Result<AuthCooldown> {
+    if email.len() > 254 {
+        return Err("invalidCredentials");
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = ALLOCATE.lock().map_err(|_| "managedUnavailable")?;
+        let (_, gateway) = resolve_account_gateway(&app.state::<Desktop>())?;
+        let reply = process::managed_auth(
+            &gateway,
+            "cloud-register-resend",
+            email.trim(),
+            "",
+            "",
+            "",
+            "",
+        )?;
+        Ok(AuthCooldown {
+            cooldown_seconds: reply.cooldown_seconds.unwrap_or(60),
+        })
+    })
+    .await
+    .map_err(|_| "managedUnavailable")?
+}
+
+#[tauri::command]
+pub async fn account_login(
+    app: AppHandle,
+    email: String,
+    password: String,
+) -> Result<LoginChallenge> {
+    let password = Zeroizing::new(password);
+    if email.len() > 254 || password.len() > 256 {
+        return Err("invalidCredentials");
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = ALLOCATE.lock().map_err(|_| "managedUnavailable")?;
+        let (_, gateway) = resolve_account_gateway(&app.state::<Desktop>())?;
+        let reply = process::managed_auth(
+            &gateway,
+            "cloud-login",
+            email.trim(),
+            "",
+            &password,
+            "",
+            "",
+        )?;
+        let challenge_token = reply.challenge_token.ok_or("managedUnavailable")?;
+        Ok(LoginChallenge {
+            challenge_token,
+            cooldown_seconds: reply.cooldown_seconds.unwrap_or(60),
+        })
+    })
+    .await
+    .map_err(|_| "managedUnavailable")?
+}
+
+#[tauri::command]
+pub async fn account_login_verify(
+    app: AppHandle,
+    challenge_token: String,
+    code: String,
+) -> Result<()> {
+    if challenge_token.len() > 128 || code.trim().len() != 6 {
+        return Err("invalidCode");
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = ALLOCATE.lock().map_err(|_| "managedUnavailable")?;
+        let (original, gateway) = resolve_account_gateway(&app.state::<Desktop>())?;
+        let reply = process::managed_auth(
+            &gateway,
+            "cloud-login-verify",
+            "",
+            "",
+            "",
+            code.trim(),
+            challenge_token.trim(),
+        )?;
+        let session = Zeroizing::new(reply.session.ok_or("managedUnavailable")?);
+        complete_account_session(&app, &original, &gateway, session)
+    })
+    .await
+    .map_err(|_| "managedUnavailable")?
+}
+
+#[tauri::command]
+pub async fn account_password_reset_request(
+    app: AppHandle,
+    email: String,
+) -> Result<AuthCooldown> {
+    if email.len() > 254 {
+        return Err("invalidCredentials");
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = ALLOCATE.lock().map_err(|_| "managedUnavailable")?;
+        let (_, gateway) = resolve_account_gateway(&app.state::<Desktop>())?;
+        let reply = process::managed_auth(
+            &gateway,
+            "cloud-password-reset-request",
+            email.trim(),
+            "",
+            "",
+            "",
+            "",
+        )?;
+        Ok(AuthCooldown {
+            cooldown_seconds: reply.cooldown_seconds.unwrap_or(60),
+        })
+    })
+    .await
+    .map_err(|_| "managedUnavailable")?
+}
+
+#[tauri::command]
+pub async fn account_password_reset_confirm(
+    app: AppHandle,
+    email: String,
+    code: String,
+    new_password: String,
+) -> Result<()> {
+    let new_password = Zeroizing::new(new_password);
+    if email.len() > 254 || new_password.len() > 256 {
+        return Err("invalidCredentials");
+    }
+    if code.trim().len() != 6 {
+        return Err("invalidCode");
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = ALLOCATE.lock().map_err(|_| "managedUnavailable")?;
+        let (_, gateway) = resolve_account_gateway(&app.state::<Desktop>())?;
+        process::managed_auth(
+            &gateway,
+            "cloud-password-reset-confirm",
+            email.trim(),
+            "",
+            &new_password,
+            code.trim(),
+            "",
+        )?;
+        Ok(())
     })
     .await
     .map_err(|_| "managedUnavailable")?

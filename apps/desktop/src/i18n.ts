@@ -156,8 +156,15 @@ export const translate = (language: Language): T => (key) => (language === "ru" 
 
 const faults: Record<string, [string, string]> = {
   domainUnavailable: ["The domain is no longer available on this Gateway.", "Домен больше не доступен на этом шлюзе."],
-  invalidCredentials: ["Check your login and password. New passwords need at least 12 characters.", "Проверьте логин и пароль. Для нового пароля нужно не менее 12 символов."],
-  loginTaken: ["This login is already in use.", "Этот логин уже занят."],
+  invalidCredentials: ["Check your email and password. New passwords need at least 12 characters.", "Проверьте email и пароль. Для нового пароля нужно не менее 12 символов."],
+  emailTaken: ["This email is already registered.", "Эта почта уже зарегистрирована."],
+  emailNotVerified: ["Confirm your email before signing in.", "Подтвердите почту перед входом в аккаунт."],
+  invalidCode: ["Invalid verification code. Check the 6 digits from the email.", "Неверный код подтверждения. Проверьте 6 цифр из письма."],
+  codeExpired: ["The verification code has expired. Request a new one.", "Срок действия кода истёк. Запросите новый код."],
+  codeAttemptsExceeded: ["Too many incorrect attempts. Request a new code.", "Слишком много неверных попыток. Запросите новый код."],
+  resendCooldown: ["Wait a minute before requesting another code.", "Подождите минуту перед повторной отправкой кода."],
+  mailUnavailable: ["Could not send the email. Try again later.", "Не удалось отправить письмо. Попробуйте позже."],
+  loginTaken: ["This email is already registered.", "Эта почта уже зарегистрирована."],
   registrationDisabled: ["This Gateway does not accept registrations.", "На этом шлюзе регистрация закрыта."],
   adminRequired: ["Permanent Hosting is available to administrators.", "Постоянный хостинг доступен администраторам."],
   hostLimit: ["Stop your active Live site before publishing another.", "Остановите активный Live-сайт, прежде чем запускать другой."],

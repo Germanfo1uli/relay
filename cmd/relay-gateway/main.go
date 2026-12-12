@@ -92,8 +92,13 @@ func run(ctx context.Context, args []string) error {
 	}
 	var credentials map[string][sha256.Size]byte
 	var store *controlplane.Store
+	var mailer controlplane.EmailSender
 	var err error
 	if *database != "" {
+		mailer, err = controlplane.NewEmailSenderFromEnv(slog.Default())
+		if err != nil {
+			return err
+		}
 		startup, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		if err := controlplane.CheckDomains(*controlHost, *publicDomain, !*shared || *localAccounts); err != nil {
@@ -129,7 +134,7 @@ func run(ctx context.Context, args []string) error {
 	}
 	handler, err := gateway.New(gateway.Config{
 		ControlHost: *controlHost, PublicDomain: *publicDomain, PublicPort: *publicPort,
-		TrustedProxy: proxy, Devices: credentials, Cloud: store, Hosting: hosting, SingleTenant: !*shared, LocalAccounts: *localAccounts, LocalPublicPort: *localPublicPort,
+		TrustedProxy: proxy, Devices: credentials, Cloud: store, Hosting: hosting, Mailer: mailer, SingleTenant: !*shared, LocalAccounts: *localAccounts, LocalPublicPort: *localPublicPort,
 	})
 	if err != nil {
 		return err
@@ -267,8 +272,24 @@ func admin(ctx context.Context, args []string) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if flags.NArg() != 2 || !protocol.IsLabel(flags.Arg(1)) {
-		return errors.New("usage: relay-gateway admin [flags] issue-invite ACCOUNT | block TUNNEL | block-site SITE | revoke-sessions ACCOUNT | create-user LOGIN | create-admin LOGIN")
+	const usage = "usage: relay-gateway admin [flags] issue-invite ACCOUNT | block TUNNEL | block-site SITE | revoke-sessions ACCOUNT | create-user EMAIL [USERNAME] | create-admin EMAIL [USERNAME]"
+	if flags.NArg() < 2 || flags.NArg() > 3 {
+		return errors.New(usage)
+	}
+	cmd := flags.Arg(0)
+	switch cmd {
+	case "create-user", "create-admin":
+		if !controlplane.ValidEmail(flags.Arg(1)) {
+			return errors.New(usage)
+		}
+	case "revoke-sessions":
+		if flags.NArg() != 2 || (!controlplane.ValidEmail(flags.Arg(1)) && !protocol.IsLabel(flags.Arg(1))) {
+			return errors.New(usage)
+		}
+	default:
+		if flags.NArg() != 2 || !protocol.IsLabel(flags.Arg(1)) {
+			return errors.New(usage)
+		}
 	}
 	if *localAccounts && (!*shared || *publicDomain != "relay.localhost" || !strings.HasSuffix(*controlHost, ".test")) {
 		return errors.New("invalid domains for local accounts")
@@ -283,18 +304,22 @@ func admin(ctx context.Context, args []string) error {
 		return err
 	}
 	defer store.Close()
-	switch flags.Arg(0) {
+	switch cmd {
 	case "create-user", "create-admin":
 		role := controlplane.RoleUser
-		if flags.Arg(0) == "create-admin" {
+		if cmd == "create-admin" {
 			role = controlplane.RoleAdmin
+		}
+		username := ""
+		if flags.NArg() == 3 {
+			username = flags.Arg(2)
 		}
 		password, err := io.ReadAll(io.LimitReader(os.Stdin, 259))
 		if err != nil {
 			return err
 		}
 		defer clear(password)
-		return store.CreateAccount(ctx, flags.Arg(1), strings.TrimRight(string(password), "\r\n"), role, true, !*shared)
+		return store.CreateAccount(ctx, flags.Arg(1), username, strings.TrimRight(string(password), "\r\n"), role, !*shared)
 	case "issue-invite":
 		token, err := store.Invite(ctx, flags.Arg(1), !*shared)
 		if err != nil {

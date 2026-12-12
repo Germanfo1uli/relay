@@ -51,6 +51,18 @@
 .account-heading h1 { font-size: clamp(22px, 4vw, 29px); line-height: 1.15; font-weight: 690; letter-spacing: -.03em; }
 .account-card .account-form { padding: 0; }
 .account-form .dialog-actions { flex-wrap: wrap; }
+.account-links { display: flex; flex-direction: column; gap: 6px; }
+.account-notice {
+  margin: 0;
+  padding: 10px 12px;
+  border: var(--rule);
+  border-radius: var(--r-control);
+  background: var(--raised);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.profile-email { margin: 2px 0 4px; color: var(--muted); font-size: 13px; }
 .account-profile { max-width: 860px; margin-inline: auto; }
 .profile-identity {
   display: grid;

@@ -87,3 +87,32 @@ ALTER TABLE relay_accounts ADD COLUMN IF NOT EXISTS password_hash bytea CHECK (o
 
 ALTER TABLE relay_tunnels ADD COLUMN IF NOT EXISTS published boolean NOT NULL DEFAULT false;
 ALTER TABLE relay_tunnels ADD COLUMN IF NOT EXISTS disabled boolean NOT NULL DEFAULT false;
+
+ALTER TABLE relay_accounts ADD COLUMN IF NOT EXISTS email text;
+ALTER TABLE relay_accounts ADD COLUMN IF NOT EXISTS email_verified boolean NOT NULL DEFAULT false;
+ALTER TABLE relay_accounts ADD COLUMN IF NOT EXISTS email_verified_at timestamptz;
+ALTER TABLE relay_accounts DROP CONSTRAINT IF EXISTS relay_accounts_label_key;
+CREATE UNIQUE INDEX IF NOT EXISTS relay_accounts_email_uidx
+    ON relay_accounts (email) WHERE email IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS relay_accounts_legacy_label_uidx
+    ON relay_accounts (label) WHERE email IS NULL;
+
+CREATE TABLE IF NOT EXISTS relay_email_codes (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    account_id bigint NOT NULL REFERENCES relay_accounts(id) ON DELETE CASCADE,
+    email text NOT NULL,
+    purpose text NOT NULL CHECK (purpose IN ('register_verify','login_verify','password_reset')),
+    code_hash bytea NOT NULL CHECK (octet_length(code_hash) = 32),
+    challenge_token_hash bytea CHECK (challenge_token_hash IS NULL OR octet_length(challenge_token_hash) = 32),
+    attempts integer NOT NULL DEFAULT 0,
+    max_attempts integer NOT NULL DEFAULT 5 CHECK (max_attempts > 0),
+    expires_at timestamptz NOT NULL,
+    consumed_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS relay_email_codes_lookup_idx
+    ON relay_email_codes (email, purpose, created_at DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS relay_email_codes_challenge_uidx
+    ON relay_email_codes (challenge_token_hash) WHERE challenge_token_hash IS NOT NULL;

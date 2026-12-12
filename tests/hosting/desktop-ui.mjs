@@ -85,11 +85,35 @@ try {
           switch (command) {
           case "snapshot": return snapshot();
           case "managed_sign_in": fixture.managed = true; return true;
-          case "account_sign_in":
+          case "account_register":
             if (args.password !== "fixture-password") throw "invalidCredentials";
-            fixture.account = { login: args.login, role: args.login === "demo-admin" ? "admin" : "user",
-              maxLive: args.login === "demo-admin" ? null : 1 };
+            fixture.pendingAccount = { username: args.username, email: args.email, role: "user", maxLive: 1 };
+            return { cooldownSeconds: 60 };
+          case "account_register_resend":
+            return { cooldownSeconds: 60 };
+          case "account_register_verify":
+            if (args.code !== "123456") throw "invalidCode";
+            fixture.account = fixture.pendingAccount ?? { username: "demo-user", email: args.email, role: "user", maxLive: 1 };
             fixture.managed = true;
+            return null;
+          case "account_login":
+            if (args.password !== "fixture-password") throw "invalidCredentials";
+            fixture.pendingAccount = {
+              username: args.email === "admin@example.com" ? "demo-admin" : "demo-user",
+              email: args.email,
+              role: args.email === "admin@example.com" ? "admin" : "user",
+              maxLive: args.email === "admin@example.com" ? null : 1,
+            };
+            return { challengeToken: "fixture-challenge-token", cooldownSeconds: 60 };
+          case "account_login_verify":
+            if (args.code !== "123456") throw "invalidCode";
+            fixture.account = fixture.pendingAccount;
+            fixture.managed = true;
+            return null;
+          case "account_password_reset_request":
+            return { cooldownSeconds: 60 };
+          case "account_password_reset_confirm":
+            if (args.code !== "123456") throw "invalidCode";
             return null;
           case "admin_domains":
             if (fixture.account?.role !== "admin") throw "adminRequired";
@@ -309,9 +333,12 @@ try {
       assert.equal(await page.getByRole("dialog").count(), 0);
       await page.setViewportSize({width: 390, height: 844});
       await login.getByRole("button", { name: "Register", exact: true }).click();
-      await login.getByRole("textbox", { name: "Login" }).fill("demo-user");
+      await login.getByRole("textbox", { name: "Email" }).fill("user@example.com");
+      await login.getByRole("textbox", { name: "Username" }).fill("demo-user");
       await login.getByLabel("Password", { exact: true }).fill("fixture-password");
       await login.getByRole("button", { name: "Create account" }).press("Enter");
+      await login.getByRole("textbox", { name: "Verification code" }).fill("123456");
+      await login.getByRole("button", { name: "Verify email" }).press("Enter");
       await page.getByRole("heading", { name: "Overview", exact: true }).waitFor();
       await welcome.getByRole("button", { name: "Skip the guide" }).click();
       assert.equal(await page.getByRole("navigation").getByRole("button", { name: "Domains" }).count(), 0);
@@ -329,12 +356,14 @@ try {
       await login.waitFor();
       assert.equal(await page.getByRole("navigation").count(), 0);
       await page.setViewportSize({width, height: 800});
-      await login.getByRole("textbox", { name: "Login" }).fill("demo-admin");
+      await login.getByRole("textbox", { name: "Email" }).fill("admin@example.com");
       await login.getByLabel("Password", { exact: true }).fill("incorrect-password");
       await login.getByRole("button", { name: "Sign in", exact: true }).press("Enter");
-      await login.getByText(/Check your login and password/).waitFor();
+      await login.getByText(/Check your email and password/).waitFor();
       await login.getByLabel("Password", { exact: true }).fill("fixture-password");
       await login.getByRole("button", { name: "Sign in", exact: true }).press("Enter");
+      await login.getByRole("textbox", { name: "Verification code" }).fill("123456");
+      await login.getByRole("button", { name: "Verify sign in" }).press("Enter");
       await page.getByRole("heading", { name: "Overview", exact: true }).waitFor();
       await welcome.getByRole("button", { name: "Skip the guide" }).click();
       await page.getByRole("button", { name: "Permanent Hosting", exact: true }).waitFor();
@@ -352,9 +381,11 @@ try {
       await profileButton.click();
       await profile.getByRole("button", { name: "Sign out" }).press("Enter");
       await login.waitFor();
-      await login.getByRole("textbox", { name: "Login" }).fill("demo-admin");
+      await login.getByRole("textbox", { name: "Email" }).fill("admin@example.com");
       await login.getByLabel("Password", { exact: true }).fill("fixture-password");
       await login.getByRole("button", { name: "Sign in", exact: true }).press("Enter");
+      await login.getByRole("textbox", { name: "Verification code" }).fill("123456");
+      await login.getByRole("button", { name: "Verify sign in" }).press("Enter");
       await page.getByRole("heading", { name: "Overview", exact: true }).waitFor();
       assert.equal(await welcome.count(), 0);
     }

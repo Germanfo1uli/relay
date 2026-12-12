@@ -33,6 +33,9 @@ type desktopRequest struct {
 	Label           string `json:"label"`
 	Address         string `json:"address"`
 	Kind            string `json:"kind"`
+	Email           string `json:"email"`
+	Code            string `json:"code"`
+	ChallengeToken  string `json:"challengeToken"`
 	StaticVersion   string `json:"staticVersion"`
 	PlanDigest      string `json:"planDigest"`
 	ReportProgress  bool   `json:"reportProgress"`
@@ -163,7 +166,26 @@ func runDesktop(ctx context.Context, input io.Reader, output io.Writer) error {
 				Result json.RawMessage `json:"result"`
 			}{Result: value})
 		}
-	case "cloud-enroll", "cloud-allocate", "cloud-revoke", "cloud-signout", "cloud-login", "cloud-register", "cloud-profile", "cloud-tunnels",
+	case "cloud-register", "cloud-register-verify", "cloud-register-resend",
+		"cloud-login", "cloud-login-verify",
+		"cloud-password-reset-request", "cloud-password-reset-confirm":
+		reply, err := agent.ManagedAuth(ctx, request.Server, request.CAFile, request.ResolveLoopback, agent.ManagedAuthRequest{
+			Action:         request.Action,
+			Email:          request.Email,
+			Username:       request.Label,
+			Password:       request.Token,
+			Code:           request.Code,
+			ChallengeToken: request.ChallengeToken,
+		})
+		request.Token = ""
+		request.Code = ""
+		request.ChallengeToken = ""
+		if err != nil {
+			send(desktopEvent{Status: "error", Code: err.Error()})
+		} else {
+			send(desktopEvent{Status: "managed", Managed: &reply})
+		}
+	case "cloud-enroll", "cloud-allocate", "cloud-revoke", "cloud-signout", "cloud-profile", "cloud-tunnels",
 		"cloud-admin-list", "cloud-admin-disable", "cloud-admin-enable", "cloud-admin-delete":
 		reply, err := agent.Managed(ctx, request.Server, request.CAFile, request.ResolveLoopback,
 			request.Action, request.Token, request.Name, request.Address)

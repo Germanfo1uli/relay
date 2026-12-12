@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -20,6 +21,8 @@ const Prefix = "/_relay/v1/cloud/"
 type API struct {
 	Store             *Store
 	Hosting           *Hosting
+	Mailer            EmailSender
+	AuthRate          *rate.Limiter
 	PublicURL         func(string) string
 	Active            func(string) bool
 	Disconnect        func(string)
@@ -51,9 +54,14 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-	defer cancel()
 	path := strings.TrimPrefix(r.URL.Path, Prefix)
+	timeout := 3 * time.Second
+	switch path {
+	case "register", "register/resend", "login", "password-reset/request":
+		timeout = 15 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
 	if r.Method == http.MethodPost && path == "enroll" {
 		var request struct {
 			Invitation string `json:"invitation"`
@@ -70,40 +78,7 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if r.Method == http.MethodPost && (path == "login" || path == "register") {
-		if path == "register" && !a.Registration {
-			fail(w, http.StatusForbidden, "registration_disabled")
-			return
-		}
-		var input struct {
-			Login    string `json:"login"`
-			Password string `json:"password"`
-		}
-		if !decode(w, r, &input) {
-			fail(w, 400, "invalid_credentials")
-			return
-		}
-		if !passwordRate.Allow() {
-			fail(w, 429, "auth_busy")
-			return
-		}
-		select {
-		case passwordWork <- struct{}{}:
-			defer func() { <-passwordWork }()
-		default:
-			fail(w, 429, "auth_busy")
-			return
-		}
-		if path == "register" {
-			if a.failure(w, a.Store.CreateAccount(ctx, input.Login, input.Password, RoleUser, false, false)) {
-				return
-			}
-		}
-		token, err := a.Store.Login(ctx, input.Login, input.Password)
-		if a.failure(w, err) {
-			return
-		}
-		reply(w, 201, map[string]string{"session": token})
+	if r.Method == http.MethodPost && a.handleAuth(ctx, w, r, path) {
 		return
 	}
 
@@ -266,14 +241,239 @@ func decode(w http.ResponseWriter, r *http.Request, request any) bool {
 	return decoder.Decode(request) == nil && decoder.Decode(new(any)) == io.EOF
 }
 
+func (a API) mailer() EmailSender {
+	if a.Mailer != nil {
+		return a.Mailer
+	}
+	return &ConsoleEmailSender{Out: os.Stdout}
+}
+
+func (a API) allowPasswordWork(w http.ResponseWriter) (func(), bool) {
+	limiter := a.AuthRate
+	if limiter == nil {
+		limiter = passwordRate
+	}
+	if !limiter.Allow() {
+		fail(w, http.StatusTooManyRequests, "auth_busy")
+		return nil, false
+	}
+	select {
+	case passwordWork <- struct{}{}:
+		return func() { <-passwordWork }, true
+	default:
+		fail(w, http.StatusTooManyRequests, "auth_busy")
+		return nil, false
+	}
+}
+
+func (a API) sendCodeEmail(ctx context.Context, issued IssuedCode) error {
+	subject, textBody, htmlBody := renderCodeEmail(issued.Purpose, issued.Code)
+	if err := a.mailer().Send(ctx, issued.Email, subject, textBody, htmlBody); err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = a.Store.DeleteEmailCode(cleanupCtx, issued.ID)
+		return ErrMailUnavailable
+	}
+	return nil
+}
+
+func (a API) handleAuth(ctx context.Context, w http.ResponseWriter, r *http.Request, path string) bool {
+	switch path {
+	case "register":
+		if !a.Registration {
+			fail(w, http.StatusForbidden, "registration_disabled")
+			return true
+		}
+		var input struct {
+			Email    string `json:"email"`
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
+		if !decode(w, r, &input) {
+			fail(w, http.StatusBadRequest, "invalid_credentials")
+			return true
+		}
+		release, ok := a.allowPasswordWork(w)
+		if !ok {
+			return true
+		}
+		defer release()
+		issued, err := a.Store.Register(ctx, input.Email, input.Username, input.Password, false)
+		if a.failure(w, err) {
+			return true
+		}
+		if a.failure(w, a.sendCodeEmail(ctx, issued)) {
+			return true
+		}
+		reply(w, http.StatusCreated, map[string]any{
+			"status":           "verification_required",
+			"email":            issued.Email,
+			"cooldown_seconds": int(CodeCooldown.Seconds()),
+		})
+		return true
+
+	case "register/verify":
+		var input struct {
+			Email string `json:"email"`
+			Code  string `json:"code"`
+		}
+		if !decode(w, r, &input) {
+			fail(w, http.StatusBadRequest, "invalid_code")
+			return true
+		}
+		token, err := a.Store.VerifyRegistration(ctx, input.Email, input.Code)
+		if a.failure(w, err) {
+			return true
+		}
+		reply(w, http.StatusCreated, map[string]string{"session": token})
+		return true
+
+	case "register/resend":
+		var input struct {
+			Email string `json:"email"`
+		}
+		if !decode(w, r, &input) {
+			fail(w, http.StatusBadRequest, "invalid_credentials")
+			return true
+		}
+		issued, sent, err := a.Store.ResendRegisterCode(ctx, input.Email)
+		if a.failure(w, err) {
+			return true
+		}
+		if sent {
+			if a.failure(w, a.sendCodeEmail(ctx, issued)) {
+				return true
+			}
+		}
+		reply(w, http.StatusOK, map[string]any{
+			"status":           "sent",
+			"cooldown_seconds": int(CodeCooldown.Seconds()),
+		})
+		return true
+
+	case "login":
+		var input struct {
+			Email    string `json:"email"`
+			Password string `json:"password"`
+		}
+		if !decode(w, r, &input) {
+			fail(w, http.StatusBadRequest, "invalid_credentials")
+			return true
+		}
+		release, ok := a.allowPasswordWork(w)
+		if !ok {
+			return true
+		}
+		defer release()
+		issued, err := a.Store.StartLogin(ctx, input.Email, input.Password)
+		if a.failure(w, err) {
+			return true
+		}
+		if a.failure(w, a.sendCodeEmail(ctx, issued)) {
+			return true
+		}
+		reply(w, http.StatusOK, map[string]any{
+			"status":           "verification_required",
+			"challenge_token":  issued.ChallengeToken,
+			"cooldown_seconds": int(CodeCooldown.Seconds()),
+		})
+		return true
+
+	case "login/verify":
+		var input struct {
+			ChallengeToken string `json:"challenge_token"`
+			Code           string `json:"code"`
+		}
+		if !decode(w, r, &input) {
+			fail(w, http.StatusBadRequest, "invalid_code")
+			return true
+		}
+		token, err := a.Store.VerifyLogin(ctx, input.ChallengeToken, input.Code)
+		if a.failure(w, err) {
+			return true
+		}
+		reply(w, http.StatusCreated, map[string]string{"session": token})
+		return true
+
+	case "password-reset/request":
+		var input struct {
+			Email string `json:"email"`
+		}
+		if !decode(w, r, &input) {
+			fail(w, http.StatusBadRequest, "invalid_credentials")
+			return true
+		}
+		issued, sent, err := a.Store.RequestPasswordReset(ctx, input.Email)
+		if a.failure(w, err) {
+			return true
+		}
+		if sent {
+			if a.failure(w, a.sendCodeEmail(ctx, issued)) {
+				return true
+			}
+		}
+		reply(w, http.StatusOK, map[string]any{
+			"status":           "sent",
+			"cooldown_seconds": int(CodeCooldown.Seconds()),
+		})
+		return true
+
+	case "password-reset/confirm":
+		var input struct {
+			Email       string `json:"email"`
+			Code        string `json:"code"`
+			NewPassword string `json:"new_password"`
+		}
+		if !decode(w, r, &input) {
+			fail(w, http.StatusBadRequest, "invalid_credentials")
+			return true
+		}
+		release, ok := a.allowPasswordWork(w)
+		if !ok {
+			return true
+		}
+		defer release()
+		revoked, err := a.Store.ConfirmPasswordReset(ctx, input.Email, input.Code, input.NewPassword)
+		if a.failure(w, err) {
+			return true
+		}
+		if a.DisconnectSession != nil {
+			for _, digest := range revoked {
+				a.DisconnectSession(digest)
+			}
+		}
+		reply(w, http.StatusOK, map[string]string{"status": "password_updated"})
+		return true
+
+	default:
+		return false
+	}
+}
+
 func (a API) failure(w http.ResponseWriter, err error) bool {
+	var cooldown *CooldownError
 	switch {
 	case err == nil:
 		return false
+	case errors.As(err, &cooldown):
+		reply(w, http.StatusTooManyRequests, map[string]any{
+			"error":       "resend_cooldown",
+			"retry_after": cooldown.RetryAfter,
+		})
 	case errors.Is(err, ErrCredentials):
 		fail(w, http.StatusUnauthorized, "invalid_credentials")
-	case errors.Is(err, ErrLoginTaken):
-		fail(w, http.StatusConflict, "login_taken")
+	case errors.Is(err, ErrEmailTaken):
+		fail(w, http.StatusConflict, "email_taken")
+	case errors.Is(err, ErrEmailNotVerified):
+		fail(w, http.StatusForbidden, "email_not_verified")
+	case errors.Is(err, ErrInvalidCode):
+		fail(w, http.StatusUnauthorized, "invalid_code")
+	case errors.Is(err, ErrCodeExpired):
+		fail(w, http.StatusUnauthorized, "code_expired")
+	case errors.Is(err, ErrCodeAttemptsExceeded):
+		fail(w, http.StatusTooManyRequests, "code_attempts_exceeded")
+	case errors.Is(err, ErrMailUnavailable):
+		fail(w, http.StatusServiceUnavailable, "mail_unavailable")
 	case errors.Is(err, ErrDenied):
 		fail(w, http.StatusUnauthorized, "authentication_required")
 	case errors.Is(err, ErrMissing):

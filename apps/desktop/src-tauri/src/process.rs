@@ -232,6 +232,30 @@ pub struct ManagedReply {
     pub session: Option<String>,
     pub name: Option<String>,
     pub token: Option<String>,
+    #[serde(default, rename = "challenge_token")]
+    pub challenge_token: Option<String>,
+    #[serde(default, rename = "cooldown_seconds")]
+    pub cooldown_seconds: Option<u16>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AuthHandshake<'a> {
+    version: u8,
+    action: &'static str,
+    server: &'a str,
+    ca_file: &'a str,
+    resolve_loopback: bool,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    email: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    label: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    token: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    code: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    challenge_token: &'a str,
 }
 
 #[derive(Deserialize)]
@@ -249,6 +273,31 @@ pub fn managed(
     managed_address(gateway, action, token, name, "")
 }
 
+fn map_managed_error(code: Option<&str>) -> &'static str {
+    match code {
+        Some("managedUnauthorized") => "managedUnauthorized",
+        Some("domainUnavailable") => "domainUnavailable",
+        Some("invalidCredentials") => "invalidCredentials",
+        Some("emailTaken") => "emailTaken",
+        Some("emailNotVerified") => "emailNotVerified",
+        Some("invalidCode") => "invalidCode",
+        Some("codeExpired") => "codeExpired",
+        Some("codeAttemptsExceeded") => "codeAttemptsExceeded",
+        Some("resendCooldown") => "resendCooldown",
+        Some("mailUnavailable") => "mailUnavailable",
+        Some("loginTaken") => "emailTaken",
+        Some("registrationDisabled") => "registrationDisabled",
+        Some("adminRequired") => "adminRequired",
+        Some("managedNotEnabled") => "managedNotEnabled",
+        Some("addressUnsupported") => "addressUnsupported",
+        Some("addressTaken") => "addressTaken",
+        Some("invalidAddress") => "invalidAddress",
+        Some("unreachable") => "unreachable",
+        Some("busy") => "busy",
+        _ => "managedUnavailable",
+    }
+}
+
 pub fn managed_address(
     gateway: &Gateway,
     action: &'static str,
@@ -259,21 +308,32 @@ pub fn managed_address(
     let mut handshake = hosting_handshake(gateway, action, token, name);
     handshake.address = address;
     let event: ManagedEvent = single_frame(&handshake)?;
-    event.managed.ok_or(match event.code.as_deref() {
-        Some("managedUnauthorized") => "managedUnauthorized",
-        Some("domainUnavailable") => "domainUnavailable",
-        Some("invalidCredentials") => "invalidCredentials",
-        Some("loginTaken") => "loginTaken",
-        Some("registrationDisabled") => "registrationDisabled",
-        Some("adminRequired") => "adminRequired",
-        Some("managedNotEnabled") => "managedNotEnabled",
-        Some("addressUnsupported") => "addressUnsupported",
-        Some("addressTaken") => "addressTaken",
-        Some("invalidAddress") => "invalidAddress",
-        Some("unreachable") => "unreachable",
-        Some("busy") => "busy",
-        _ => "managedUnavailable",
-    })
+    event.managed.ok_or(map_managed_error(event.code.as_deref()))
+}
+
+pub fn managed_auth(
+    gateway: &Gateway,
+    action: &'static str,
+    email: &str,
+    username: &str,
+    secret: &str,
+    code: &str,
+    challenge_token: &str,
+) -> Result<ManagedReply> {
+    let handshake = AuthHandshake {
+        version: 1,
+        action,
+        server: &gateway.server,
+        ca_file: &gateway.ca_file,
+        resolve_loopback: gateway.resolve_loopback,
+        email,
+        label: username,
+        token: secret,
+        code,
+        challenge_token,
+    };
+    let event: ManagedEvent = single_frame(&handshake)?;
+    event.managed.ok_or(map_managed_error(event.code.as_deref()))
 }
 
 fn single_frame<T: DeserializeOwned>(handshake: &impl Serialize) -> Result<T> {

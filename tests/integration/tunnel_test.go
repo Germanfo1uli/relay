@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"golang.org/x/time/rate"
 
 	"relay.local/relay/packages/protocol"
 	"relay.local/relay/services/agent"
@@ -41,6 +42,7 @@ const domain = "relay-tunnels.test"
 type harness struct {
 	client      *http.Client
 	gateway     *gateway.Gateway
+	mailer      *controlplane.MemoryEmailSender
 	controlURL  string
 	publicPort  string
 	caFile      string
@@ -80,10 +82,13 @@ func startHarnessWithAccounts(t *testing.T, tokens map[string]string, cloud *con
 		t.Cleanup(localHTTP.Close)
 		localPublicPort = localHTTP.Listener.Addr().(*net.TCPAddr).Port
 	}
+	mailer := &controlplane.MemoryEmailSender{}
 	gate, err := gateway.New(gateway.Config{
 		ControlHost: control, PublicDomain: publicDomain, PublicPort: port, Devices: credentials,
 		Cloud: cloud, SingleTenant: hosting == nil, LocalAccounts: hosting != nil, Hosting: hosting, LocalPublicPort: localPublicPort,
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Mailer:   mailer,
+		AuthRate: rate.NewLimiter(100, 100),
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +132,7 @@ func startHarnessWithAccounts(t *testing.T, tokens map[string]string, cloud *con
 	}
 	t.Cleanup(transport.CloseIdleConnections)
 	return &harness{
-		client: &http.Client{Transport: transport, Timeout: 12 * time.Second}, gateway: gate,
+		client: &http.Client{Transport: transport, Timeout: 12 * time.Second}, gateway: gate, mailer: mailer,
 		controlURL: "https://" + net.JoinHostPort(control, strconv.Itoa(port)), publicPort: strconv.Itoa(port),
 		caFile: caFile, attachments: attachments,
 	}

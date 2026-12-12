@@ -29,7 +29,20 @@ var (
 )
 
 type Store struct {
-	pool *pgxpool.Pool
+	pool  *pgxpool.Pool
+	clock func() time.Time
+}
+
+func (s *Store) now() time.Time {
+	if s.clock != nil {
+		return s.clock().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// SetClock overrides the wall clock used for email code TTL and cooldown checks in tests.
+func (s *Store) SetClock(fn func() time.Time) {
+	s.clock = fn
 }
 
 func Open(ctx context.Context, dsn string) (*Store, error) {
@@ -179,7 +192,7 @@ func (s *Store) EndSession(ctx context.Context, token string) error {
 
 func (s *Store) EndAccountSessions(ctx context.Context, account string) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM relay_sessions s USING relay_accounts a
-		WHERE s.account_id=a.id AND a.label=$1`, account)
+		WHERE s.account_id=a.id AND (a.email=lower($1) OR a.label=$1)`, strings.TrimSpace(account))
 	return err
 }
 

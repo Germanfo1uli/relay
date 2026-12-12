@@ -119,7 +119,7 @@ export function App() {
     && !(savedInvitation && continueWithInvitation);
   const canPublish = desktop && !demo && snapshot.isSuccess && !needsAccount;
   const allowPermanent = account?.role !== "user";
-  const owner = account ? `${real.settings.gateway.server}|${account.login}` : "";
+  const owner = account ? `${real.settings.gateway.server}|${account.email || account.username || account.login || ""}` : "";
   const hostingTour = owner ? (accountTour?.owner === owner ? accountTour.tour : { ...loadHostingTour(owner), paused: true }) : localTour;
   const showAccountSites = ["home", "tunnels", "overview", "profile"].includes(page);
   const hosted = useHostedSites(canPublish && allowPermanent && real.settings.managedGateway && showAccountSites, owner);
@@ -343,7 +343,7 @@ export function App() {
       const nextAccount = next.data?.settings.account;
       if (owner) recordAccountVisit(owner);
       if (nextAccount && next.data) {
-        const nextOwner = `${next.data.settings.gateway.server}|${nextAccount.login}`;
+        const nextOwner = `${next.data.settings.gateway.server}|${nextAccount.email || nextAccount.username || nextAccount.login || ""}`;
         const firstVisit = recordAccountVisit(nextOwner);
         setAccountTour({ owner: nextOwner, tour: firstVisit ? firstTour : { ...loadHostingTour(nextOwner), paused: true } });
         setWelcomeOwner(firstVisit ? nextOwner : "");
@@ -596,7 +596,7 @@ export function App() {
       {snapshot.isPending && !demo ? <div className="loading-view" role="status"><Brand/><span>{t("workspaceEmpty")}</span></div>
         : snapshot.isError && !demo ? <Banner>{describe(snapshot.error, lang)} <Button onClick={() => void refreshSnapshot()}>{t("refresh")}</Button></Banner>
         : needsAccount ? <AccountScreen language={lang} pending={pending} failure={failure}
-          onSubmit={(login, password, register) => changeAccount(() => api.accountSignIn(login, password, register))}
+          onComplete={(task) => changeAccount(task)}
           onInvite={savedInvitation ? undefined : () => connectInvitation()}
           onContinue={savedInvitation ? () => { setContinueWithInvitation(true); route("home"); } : undefined}/>
         : !displayed ? <Wizard t={t} lang={lang} settings={real.settings} services={services} tunnels={real.tunnels}
@@ -675,7 +675,7 @@ export function App() {
               liveCount={liveCount} permanentCount={permanentCount} activity={data.activity} tunnels={data.tunnels} sites={directSites}
               onDiagnostics={() => route("overview")} failure={failure} onSignOut={() => changeAccount(api.accountSignOut)}/>}
             {page === "profile" && !demo && savedInvitation && <AccountScreen language={lang} pending={pending} failure={failure} invitationSession
-              onSubmit={(login, password, register) => changeAccount(() => api.accountSignIn(login, password, register))}/>}
+              onComplete={(task) => changeAccount(task)}/>}
             {page === "settings" && <SettingsPage key={JSON.stringify(data.settings)} t={t} lang={lang} demo={demo} initial={data.settings}
               health={tested ?? data.health} pending={pending} failure={dialog ? "" : failure} onSave={saveSettings}
               onCheck={checkGateway} onErase={() => open({ kind: "erase" })} onDemo={toggleDemo}
@@ -800,7 +800,7 @@ export function App() {
       {dialog.kind === "qr" && dialog.tunnel.status.publicUrl && <QRCode url={dialog.tunnel.status.publicUrl} t={t}/>}
       {dialog.kind === "quick-qr" && <QRCode url={dialog.url} t={t}/>}
       {dialog.kind === "account" && <AccountForm language={lang} pending={pending} failure={failure}
-        onSubmit={(login, password, register) => changeAccount(() => api.accountSignIn(login, password, register), dialog.port)}
+        onComplete={(task) => changeAccount(task, dialog.port)}
         onInvite={!account ? () => connectInvitation(dialog.port) : undefined}/>}
       {dialog.kind === "quick-publish" && <form className={`form dialog-form${hostingTour.step === 3 && !hostingTour.paused ? " tour-focus" : ""}`} onSubmit={(event) => {
         event.preventDefault();

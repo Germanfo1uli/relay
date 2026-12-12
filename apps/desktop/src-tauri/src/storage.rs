@@ -149,14 +149,14 @@ impl Store {
         Ok(self
             .settings()?
             .account
-            .map(|account| account.login)
+            .map(|account| account.owner_key().to_owned())
             .unwrap_or_default())
     }
 
     fn workspace_owner(&self) -> Result<String> {
         let settings = self.settings()?;
         Ok(settings.account.map_or_else(String::new, |account| {
-            format!("{}|{}", settings.gateway.server, account.login)
+            format!("{}|{}", settings.gateway.server, account.owner_key())
         }))
     }
 
@@ -485,7 +485,8 @@ mod tests {
         let mut settings = Settings::default();
         settings.gateway.server = "https://gateway.relay.test".into();
         settings.account = Some(crate::model::Account {
-            login: "alice".into(),
+            username: "Alice".into(),
+            email: "alice@example.com".into(),
             role: "user".into(),
             max_live: Some(1),
         });
@@ -503,7 +504,7 @@ mod tests {
                 },
             )
             .unwrap();
-        settings.account.as_mut().unwrap().login = "bob".into();
+        settings.account.as_mut().unwrap().email = "bob@example.com".into();
         db.save_settings(&settings).unwrap();
         assert!(
             db.tunnels(Some(&settings.gateway.server))
@@ -514,7 +515,7 @@ mod tests {
         assert!(db.projects().unwrap().is_empty());
         assert_eq!(db.membership(project, 3000, true), Err("invalidProject"));
         db.save_project(None, "Portfolio").unwrap();
-        settings.account.as_mut().unwrap().login = "alice".into();
+        settings.account.as_mut().unwrap().email = "alice@example.com".into();
         db.save_settings(&settings).unwrap();
         assert_eq!(db.tunnel(tunnel).unwrap().0.id, tunnel);
         assert_eq!(db.projects().unwrap()[0].id, project);

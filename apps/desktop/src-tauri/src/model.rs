@@ -46,9 +46,22 @@ impl Gateway {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
-    pub login: String,
+    #[serde(default, alias = "login")]
+    pub username: String,
+    #[serde(default)]
+    pub email: String,
     pub role: String,
     pub max_live: Option<u16>,
+}
+
+impl Account {
+    pub fn owner_key(&self) -> &str {
+        if !self.email.is_empty() {
+            &self.email
+        } else {
+            &self.username
+        }
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]

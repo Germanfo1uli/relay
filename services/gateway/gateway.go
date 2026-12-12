@@ -37,6 +37,8 @@ type Config struct {
 	Devices         map[string][sha256.Size]byte
 	Cloud           *controlplane.Store
 	Hosting         *controlplane.Hosting
+	Mailer          controlplane.EmailSender
+	AuthRate        *rate.Limiter
 	SingleTenant    bool
 	LocalAccounts   bool
 	LocalPublicPort int
@@ -116,7 +118,13 @@ func New(config Config) (*Gateway, error) {
 		public: make(chan struct{}, maxPublicRequests), authTokens: 128, lastAuth: time.Now(),
 	}
 	if config.Cloud != nil {
+		authRate := config.AuthRate
+		if authRate == nil {
+			authRate = rate.NewLimiter(2, 10)
+		}
 		gateway.cloud = &controlplane.API{Store: config.Cloud, Hosting: config.Hosting,
+			Mailer:    config.Mailer,
+			AuthRate:  authRate,
 			PublicURL: gateway.publicationURL,
 			Active:    gateway.active, Disconnect: gateway.disconnect,
 			DisconnectSession: gateway.disconnectSession, Registration: !config.SingleTenant,

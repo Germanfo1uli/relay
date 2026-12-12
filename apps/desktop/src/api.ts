@@ -6,7 +6,7 @@ export type Page = "home" | "overview" | "tunnels" | "services" | "projects" | "
 export type Language = "en" | "ru";
 export type Theme = "dark" | "light" | "system";
 export type Gateway = { server: string; caFile: string; resolveLoopback: boolean };
-export type Account = { login: string; role: "admin" | "user"; maxLive: number | null };
+export type Account = { username: string; email: string; role: "admin" | "user"; maxLive: number | null; login?: string };
 export type AccountTunnel = { name: string; url: string; active: boolean; published: boolean; disabled?: boolean };
 export type AdminDomain = {
   name: string; label: string; kind: "live" | "static"; owner: string; url: string;
@@ -73,7 +73,20 @@ export const api = {
   quickCheck: (port: number) => invoke<void>("quick_check", { port }),
   quickLink: (port: number, action: "copy" | "open") => invoke<void>("quick_link", { port, action }),
   quickRecording: (port: number, action: "clear" | "pause" | "resume") => invoke<void>("quick_recording", { port, action }),
-  accountSignIn: (login: string, password: string, register: boolean) => invoke<void>("account_sign_in", { login, password, register }),
+  accountRegister: (email: string, username: string, password: string) =>
+    invoke<{ cooldownSeconds: number }>("account_register", { email, username, password }),
+  accountRegisterVerify: (email: string, code: string) =>
+    invoke<void>("account_register_verify", { email, code }),
+  accountRegisterResend: (email: string) =>
+    invoke<{ cooldownSeconds: number }>("account_register_resend", { email }),
+  accountLogin: (email: string, password: string) =>
+    invoke<{ challengeToken: string; cooldownSeconds: number }>("account_login", { email, password }),
+  accountLoginVerify: (challengeToken: string, code: string) =>
+    invoke<void>("account_login_verify", { challengeToken, code }),
+  accountPasswordResetRequest: (email: string) =>
+    invoke<{ cooldownSeconds: number }>("account_password_reset_request", { email }),
+  accountPasswordResetConfirm: (email: string, code: string, newPassword: string) =>
+    invoke<void>("account_password_reset_confirm", { email, code, newPassword }),
   accountSignOut: () => invoke<void>("account_sign_out"),
   adminDomains: () => invoke<AdminDomain[]>("admin_domains", { action: "list" }),
   changeDomain: (action: "disable" | "enable" | "delete", domain: AdminDomain) =>

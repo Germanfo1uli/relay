@@ -26,7 +26,7 @@ type AdminPublication struct {
 func (a API) adminPublications(ctx context.Context, w http.ResponseWriter, r *http.Request, path string, account int64) {
 	if path == adminPublicationsPath && r.Method == http.MethodGet {
 		rows, err := a.Store.pool.Query(ctx, `
-			SELECT p.name,p.label,p.kind,b.label,p.account_id=$1,p.disabled OR b.disabled,
+			SELECT p.name,p.label,p.kind,COALESCE(NULLIF(b.email,''),b.label),p.account_id=$1,p.disabled OR b.disabled,
 			  COALESCE(d.address,p.name)
 			FROM (
 				SELECT name,name AS label,'live' AS kind,account_id,disabled FROM relay_tunnels
