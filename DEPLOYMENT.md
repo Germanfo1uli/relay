@@ -147,7 +147,40 @@ sudo docker compose exec gateway /relay-gateway admin revoke-sessions owner
 
 `restore.sh /private/backups/relay-0.5.tar --verify` проверяет структуру и суммы. `--fresh-install` применяйте только к отдельной новой установке с пустой базой и томом сайтов. При ошибке процедуры оставьте приём трафика выключенным до диагностики. После восстановления сверяйте контрольную страницу, учётные записи, доступность опубликованного сайта и цепочку TLS. [pg_restore](https://www.postgresql.org/docs/18/app-pgrestore.html)
 
-`update.sh RELEASE /private/backups/new-relay.tar` создаёт копию, последовательно собирает образы новой версии из заранее подготовленных исходников и поднимает их после проверки Caddy. `rollback.sh --compatible-schema` включает прежние образы. Сохраняйте образы обеих версий и предыдущую конфигурацию Caddy/Compose. Для несовместимых схем нужен отдельный режим восстановления с резервной копией.
+`update.sh RELEASE [/private/backups/new-relay.tar]` создаёт резервную копию (при отсутствии второго аргумента сохраняет архив в `/var/backups/relay-cloud/` с правами `0700`), скачивает готовые multi-arch образы новой версии из GHCR, проверяет `Caddyfile`, переключает контейнеры и проверяет HTTPS `/_relay/v1/healthz`. Если запуск не прошёл, скрипт автоматически возвращает `.env.previous`. Для ручного отката используется `rollback.sh --compatible-schema`. Для несовместимых схем БД нужен отдельный режим восстановления из резервной копии (`restore.sh`).
+
+### Готовые образы GHCR и быстрая установка/обновление
+
+Workflow [`.github/workflows/server.yml`](.github/workflows/server.yml) прогоняет тесты с PostgreSQL 18, валидирует `infra/cloud/Caddyfile` и публикует multi-arch (`linux/amd64`, `linux/arm64`) образы в GitHub Container Registry:
+
+- `ghcr.io/germanfo1uli/relay-cloud-gateway:<версия>` — Go Gateway и раздача статических сборок;
+- `ghcr.io/germanfo1uli/relay-cloud-edge:<версия>` — Caddy 2.11.9 с предсобранным модулем `caddy-dns/cloudflare` (перекомпиляция `xcaddy` на VPS больше не требуется).
+
+Образы публикуются с тегом версии (например `0.6.2`) и `latest` при пуше тега `v*`, с тегом `main` при пуше в `main`, а также по ручному `workflow_dispatch`. Если пакеты в GHCR закрыты, выполните на VPS один раз `echo "$GHCR_TOKEN" | sudo docker login ghcr.io -u <github-user> --password-stdin` с токеном `read:packages`. Для публичных пакетов вход не нужен.
+
+**Чистая установка на новый VPS (Debian 13 или Ubuntu 24.04 LTS):**
+
+```sh
+cd /srv/relay/infra/cloud
+sudo ./prepare-debian.sh relayhost.ru relayhost.online   # ставит Docker и заранее скачивает образы из GHCR
+sudo ./install.sh                                        # настраивает домены, секреты, проверяет Caddy и запускает стек
+```
+
+При необходимости собрать образы локально на VPS (без GHCR) передайте флаг `--build` в `prepare-debian.sh`, `install.sh` или `update.sh` (в `.env` запишется пустой `RELAY_IMAGE_PREFIX=`).
+
+**Обновление поверх уже работающего Relay Cloud VPS:**
+
+```sh
+cd /srv/relay
+git pull --ff-only
+cd infra/cloud
+sudo ./update.sh 0.6.2          # или: sudo ./install.sh --update 0.6.2
+```
+
+Скрипт сохраняет действующие домены, `/etc/relay-cloud`, PostgreSQL, статические публикации и TLS-сертификаты:
+1. Создаёт полный бэкап (PostgreSQL + `static_data` + `caddy_data` + `SHA256SUMS`) в `/var/backups/relay-cloud/` (или по явно указанному пути вторым аргументом).
+2. Сохраняет текущую конфигурацию в `.env.previous`. Если сервер раньше работал на локально собранных образах без `RELAY_IMAGE_PREFIX`, в `.env.previous` автоматически фиксируется `RELAY_IMAGE_PREFIX=`, чтобы `rollback.sh --compatible-schema` мог вернуть прежние локальные образы без обращения к сети.
+3. Скачивает новые образы из GHCR, валидирует `Caddyfile` и переключает контейнеры без пересборки (`--no-build`), после чего проверяет `https://<RELAY_CONTROL_HOST>/_relay/v1/healthz`.
 
 ### Локальный прогон
 

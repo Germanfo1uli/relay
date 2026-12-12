@@ -8,6 +8,7 @@ services:
     volumes:
       - ./Caddyfile.local:/etc/caddy/Caddyfile:ro
   gateway:
+    image: relay-cloud-gateway:${RELAY_RELEASE:-0.6.2}
     volumes: !override
       - local_dsn:/run/relay:ro
       - static_data:/var/lib/relay/sites

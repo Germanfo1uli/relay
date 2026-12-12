@@ -2,7 +2,7 @@ name: relay-cloud
 
 services:
   caddy:
-    image: relay-cloud-edge:${RELAY_RELEASE:-0.5.0}
+    image: ${RELAY_IMAGE_PREFIX-ghcr.io/germanfo1uli/}relay-cloud-edge:${RELAY_RELEASE:-0.6.2}
     build:
       context: .
       dockerfile: Dockerfile.caddy
@@ -36,7 +36,7 @@ services:
         max-file: "5"
 
   gateway:
-    image: relay-cloud-gateway:${RELAY_RELEASE:-0.5.0}
+    image: ${RELAY_IMAGE_PREFIX-ghcr.io/germanfo1uli/}relay-cloud-gateway:${RELAY_RELEASE:-0.6.2}
     build:
       context: ../..
       dockerfile: infra/Dockerfile
