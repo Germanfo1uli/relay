@@ -37,6 +37,50 @@ func TestNextSourcePlan(t *testing.T) {
 	}
 }
 
+func TestCopyNextProjectRejectsExternalSymlinkAndCopiesSource(t *testing.T) {
+	source := t.TempDir()
+	for _, dir := range []string{"app", ".next", "out", ".git"} {
+		if err := os.Mkdir(filepath.Join(source, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, body := range map[string]string{
+		"package.json":   `{"dependencies":{"next":"16"},"scripts":{"build":"next build"}}`,
+		"app/page.jsx":   "export default function Page() { return null; }\n",
+		".next/trace":    "ignored",
+		"out/index.html": "ignored",
+		".git/HEAD":      "ignored",
+	} {
+		if err := os.WriteFile(filepath.Join(source, filepath.FromSlash(name)), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dest := t.TempDir()
+	if err := copyNextProject(t.Context(), source, dest); err != nil {
+		t.Fatalf("copyNextProject failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "app", "page.jsx")); err != nil {
+		t.Fatalf("expected source file to be copied: %v", err)
+	}
+	for _, skipped := range []string{".next", "out", ".git"} {
+		if _, err := os.Stat(filepath.Join(dest, skipped)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected %s to be skipped, got err=%v", skipped, err)
+		}
+	}
+
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("secret"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(source, "escape.txt")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := copyNextProject(t.Context(), source, t.TempDir()); err == nil {
+		t.Fatal("expected external symlink to be rejected")
+	}
+}
+
 func TestNextBuildProject(t *testing.T) {
 	source := os.Getenv("RELAY_TEST_NEXT_SOURCE")
 	if source == "" {

@@ -1,6 +1,8 @@
 import type { Language } from "./api";
 import { linuxDesktop, windowsDesktop } from "./platform";
 
+const trayDesktop = linuxDesktop || windowsDesktop;
+
 const en = {
   workspace: "Workspace", localWorkspace: "Local workspace", home: "Overview", overview: "Diagnostics", tunnels: "Published Sites",
   services: "Local Sites", projects: "Projects", settings: "Settings", commands: "Find a command",
@@ -58,14 +60,14 @@ const en = {
   confirmProjectDelete: "Delete this project?", projectDeleteDetails: "Saved tunnels will remain available outside the project.",
   displayTheme: "Theme", displayLanguage: "Language", system: "System", dark: "Dark", light: "Light", english: "English", russian: "Русский",
   palette: "Command Palette", newShortcut: "New tunnel", refreshShortcut: "Refresh local services",
-  windowClose: linuxDesktop ? "Keep Relay in the system tray" : "Keep Relay in the menu bar", windowCloseDesc: "Closing the main window keeps active tunnels running.",
+  windowClose: trayDesktop ? "Keep Relay in the system tray" : "Keep Relay in the menu bar", windowCloseDesc: "Closing the main window keeps active tunnels running.",
   notifyDisconnect: "Notify me if a tunnel disconnects", notifyDesc: "Relay can show a notification while Relay reconnects.",
   scanAtLaunch: "Discover local services on launch", scanDesc: "Probes HTTP listeners on 127.0.0.1 only.",
   storageDesc: "Settings and workspaces are stored locally in SQLite. Device tokens live in the system credential store.",
   erase: "Clear local data", eraseQuestion: "Clear Relay’s local data?", eraseDetails: "This removes saved projects, tunnels, preferences and their device tokens.",
   settingsSaved: "Settings saved", demoReadonly: "Sample data is read-only. Exit Demo Mode to make changes.",
   demoLink: "Example URL", local: "Loopback only", discoverNow: "Discover services", scanNotice: "Only confirmed HTTP listeners on 127.0.0.1 are listed.",
-  menuBar: linuxDesktop ? "System tray" : "Menu bar", back: "Back", firstTunnel: "Create your first tunnel",
+  menuBar: trayDesktop ? "System tray" : "Menu bar", back: "Back", firstTunnel: "Create your first tunnel",
   filterTunnels: "Filter tunnels", all: "All", active: "Active", noMatches: "No matches", sortPort: "Find by port or process",
   success: "Done", dismiss: "Dismiss", connectedSince: "Connected since", choosePort: "Select a service or type a port",
   openSettings: "Open settings", qrDesc: "Scan to open the public URL.", shortcutHint: "Use ↑ ↓ to navigate and ↵ to select",
@@ -133,14 +135,14 @@ const ru: Record<Key, string> = {
   confirmProjectDelete: "Удалить проект?", projectDeleteDetails: "Сохранённые туннели останутся доступны вне проекта.",
   displayTheme: "Тема", displayLanguage: "Язык", system: "Системная", dark: "Тёмная", light: "Светлая", english: "English", russian: "Русский",
   palette: "Палитра команд", newShortcut: "Новый туннель", refreshShortcut: "Обновить список сервисов",
-  windowClose: linuxDesktop ? "Оставлять Relay в системном трее" : "Оставлять Relay в строке меню", windowCloseDesc: "Закрытие окна не прерывает активные туннели.",
+  windowClose: trayDesktop ? "Оставлять Relay в системном трее" : "Оставлять Relay в строке меню", windowCloseDesc: "Закрытие окна не прерывает активные туннели.",
   notifyDisconnect: "Сообщать о разрыве туннеля", notifyDesc: "Relay может показать уведомление, пока Relay переподключается.",
   scanAtLaunch: "Искать сервисы при запуске", scanDesc: "Relay проверяет HTTP только на 127.0.0.1.",
   storageDesc: "Настройки и проекты лежат в локальной SQLite. Токены хранятся в системном хранилище.",
   erase: "Очистить локальные данные", eraseQuestion: "Очистить локальные данные Relay?", eraseDetails: "Будут удалены проекты, туннели, настройки и их токены из системного хранилища.",
   settingsSaved: "Настройки сохранены", demoReadonly: "Данные демонстрационные. Выйдите из демо-режима, чтобы внести изменения.",
   demoLink: "Пример ссылки", local: "Только loopback", discoverNow: "Найти сервисы", scanNotice: "Показаны только подтверждённые HTTP-сервисы на 127.0.0.1.",
-  menuBar: linuxDesktop ? "Системный трей" : "Строка меню", back: "Назад", firstTunnel: "Создайте первый туннель",
+  menuBar: trayDesktop ? "Системный трей" : "Строка меню", back: "Назад", firstTunnel: "Создайте первый туннель",
   filterTunnels: "Поиск туннелей", all: "Все", active: "Активные", noMatches: "Совпадений нет", sortPort: "Поиск по порту или процессу",
   success: "Готово", dismiss: "Закрыть", connectedSince: "Подключён с", choosePort: "Выберите сервис или введите порт",
   openSettings: "Открыть настройки", qrDesc: "Отсканируйте код, чтобы открыть публичный адрес.", shortcutHint: "↑ ↓ для навигации, ↵ для выбора",

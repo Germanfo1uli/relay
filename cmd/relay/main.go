@@ -18,7 +18,7 @@ import (
 	"relay.local/relay/services/agent"
 )
 
-const usage = `Relay 0.5
+const usage = `Relay 0.6.2
 
 Usage:
   relay share PORT

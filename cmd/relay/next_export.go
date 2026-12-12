@@ -108,6 +108,10 @@ func dependencyInstall(dir, manager string) []string {
 // Keep the build isolated from the selected project, including its dependency
 // tree. Relative links inside the copy support both npm and pnpm layouts.
 func copyNextProject(ctx context.Context, source, destination string) error {
+	skipNodeModules := false
+	isNodeModules := func(rel string) bool {
+		return rel == "node_modules" || strings.HasPrefix(rel, "node_modules"+string(os.PathSeparator))
+	}
 	return filepath.WalkDir(source, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -118,6 +122,12 @@ func copyNextProject(ctx context.Context, source, destination string) error {
 		rel, err := filepath.Rel(source, path)
 		if err != nil || rel == "." {
 			return err
+		}
+		if skipNodeModules && isNodeModules(rel) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		switch rel {
 		case ".git", ".next", "out", ".vercel", ".turbo":
@@ -146,7 +156,15 @@ func copyNextProject(ctx context.Context, source, destination string) error {
 			if err != nil {
 				return err
 			}
-			return os.Symlink(link, target)
+			if err := os.Symlink(link, target); err != nil {
+				if isNodeModules(rel) {
+					skipNodeModules = true
+					_ = os.RemoveAll(filepath.Join(destination, "node_modules"))
+					return nil
+				}
+				return err
+			}
+			return nil
 		}
 		info, err := entry.Info()
 		if err != nil || !info.Mode().IsRegular() {

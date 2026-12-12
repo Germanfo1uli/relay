@@ -180,11 +180,12 @@ func inspectProject(ctx context.Context, dir string) (compatibilityPlan, error) 
 		return plan, nil
 	}
 	for _, candidate := range candidates {
-		info, err := root.Lstat(filepath.Join(candidate, "index.html"))
+		relCandidate := filepath.FromSlash(candidate)
+		info, err := root.Lstat(filepath.Join(relCandidate, "index.html"))
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		output := filepath.Join(absolute, candidate)
+		output := filepath.Join(absolute, relCandidate)
 		if err := statichost.Pack(ctx, output, io.Discard); err != nil {
 			return compatibilityPlan{}, err
 		}

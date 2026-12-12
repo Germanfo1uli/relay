@@ -6,6 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Badge, Banner, Button, IconButton } from "./ui";
 import type { Health, Language, Tunnel } from "./api";
 import type { T } from "./i18n";
+import { macDesktop } from "./platform";
 import { getHost } from "./views";
 
 export type HostingMode = "live" | "preview" | "permanent";
@@ -41,10 +42,11 @@ export function usePreviewStatus(enabled: boolean, polling = false) {
 }
 
 function modeHelp(mode: HostingMode, ru: boolean) {
+  const machine = macDesktop ? "this Mac" : "your computer";
   switch (mode) {
-    case "live": return ru ? "Поделитесь сайтом, который уже запущен. Для доступа компьютер должен оставаться включённым." : "Share a site that’s already running. Keep this Mac on while the link is in use.";
+    case "live": return ru ? "Поделитесь сайтом, который уже запущен. Для доступа компьютер должен оставаться включённым." : `Share a site that’s already running. Keep ${machine} on while the link is in use.`;
     case "preview": return ru ? "Соберите проект и проверьте готовую версию по ссылке." : "Build your project locally and share a preview of the result.";
-    case "permanent": return ru ? "Выберите папку проекта или готовую сборку. Статический сайт останется доступен после выключения компьютера." : "Choose a project folder or a ready build. A static site stays online when this Mac is off.";
+    case "permanent": return ru ? "Выберите папку проекта или готовую сборку. Статический сайт останется доступен после выключения компьютера." : `Choose a project folder or a ready build. A static site stays online when ${machine} is off.`;
   }
 }
 

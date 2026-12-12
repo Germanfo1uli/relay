@@ -1,5 +1,6 @@
 import { BookOpen, CircleHelp } from "lucide-react";
 import type { Language } from "./api";
+import { macDesktop } from "./platform";
 import { Button } from "./ui";
 
 export function Handbook({ language, onGuide, onPublish, onDiagnostics }: {
@@ -15,7 +16,7 @@ export function Handbook({ language, onGuide, onPublish, onDiagnostics }: {
     ["Что делать, если сборка или публикация не удалась?", "Откройте «Подробнее» в сообщении об ошибке. Если недоступен Relay Cloud, проверьте соединение в «Диагностике». Для отклонённого HMR Next.js добавьте в allowedDevOrigins только имя своей публикации."],
   ] : [
     ["How do I publish a local site?", "Open Local Sites, choose a running project, check its address and confirm publication. The link stays online while the project and Relay are running."],
-    ["How do I keep a site online when this Mac is off?", "Choose Permanent Hosting and select a project folder or a build with index.html. If the project needs a build, choose Build and publish. Relay installs missing Next.js dependencies and generates the static export."],
+    [`How do I keep a site online when ${macDesktop ? "this Mac" : "my computer"} is off?`, "Choose Permanent Hosting and select a project folder or a build with index.html. If the project needs a build, choose Build and publish. Relay installs missing Next.js dependencies and generates the static export."],
     ["What if Next.js needs a server?", "Choose Build and start for Live Hosting. Once the preview is ready, confirm publication. Keep the computer and Relay running while you need the link."],
     ["How do I change a site address?", "Open the publication menu and choose Domains. Enter a new name, wait for availability and confirm the change. Old links may stop working. If the gateway has no custom address support, you can explicitly opt in to a random link."],
     ["How do I update or restore a site?", "Select a permanent site in Published Sites. Use Update to upload a build or Versions to restore a previous release."],
