@@ -26,6 +26,7 @@ const COMMANDS: &[&str] = &[
     "managed_publish",
     "hosting_action",
     "hosting_folder",
+    "hosting_prepare",
     "hosting_link",
     "preview_plan",
     "preview_run",

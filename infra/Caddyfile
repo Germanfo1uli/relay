@@ -8,6 +8,7 @@
 			wrap json
 			request>headers delete
 			request>uri delete
+			resp_headers delete
 		}
 	}
 	servers {
@@ -25,6 +26,7 @@
 	bind {$RELAY_EDGE_BIND:0.0.0.0}
 	reverse_proxy {$RELAY_GATEWAY_UPSTREAM:gateway:8080} {
 		header_up X-Forwarded-Proto https
+		header_up X-Relay-Hmr-Trace {http.request.uuid}
 	}
 }
 
@@ -36,6 +38,13 @@
 }
 
 *.{$RELAY_PUBLIC_DOMAIN} {
+	@traceDisabled expression `!{$RELAY_HMR_TRACE:false}`
+	@otherPath not path /_next/hmr */_next/hmr
+	log
+	log_skip @traceDisabled
+	log_skip @otherPath
+	log_append relay_request_id {http.request.uuid}
+
 	tls {$RELAY_WILDCARD_CERT:/tls/tunnels.crt} {$RELAY_WILDCARD_KEY:/tls/tunnels.key} {
 		protocols tls1.3
 	}

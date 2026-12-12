@@ -14,7 +14,7 @@ mod storage;
 
 use crate::model::{
     Activity, AgentEvent, Gateway, Health, Phase, Result, Settings, Snapshot, Status, TunnelInput,
-    TunnelView, now, public_link, safe_code,
+    TunnelView, now, publication_link, safe_code,
 };
 use crate::storage::Store;
 use std::collections::{HashMap, VecDeque};
@@ -203,6 +203,11 @@ async fn native_token(
 ) -> Result<Option<Zeroizing<String>>> {
     #[cfg(all(target_os = "macos", feature = "qa-capture"))]
     {
+        if name == cloud::SESSION
+            && let Some(invitation) = qa_capture::hosting_invitation()
+        {
+            return Ok(Some(invitation));
+        }
         let server = app
             .state::<Desktop>()
             .lock()?
@@ -360,23 +365,37 @@ fn set_layout(window: tauri::WebviewWindow, compact: bool) -> Result<()> {
 }
 
 #[tauri::command]
-fn delete_tunnel(app: AppHandle, state: State<'_, Desktop>, id: i64) -> Result<()> {
-    let mut inner = state.lock()?;
-    if inner.active(id) {
-        return Err("stopBeforeChange");
-    }
-    let (tunnel, has_token) = inner.store.tunnel(id)?;
-    if has_token {
-        secrets::remove(&tunnel.server, &tunnel.name)?;
-    }
-    inner.store.delete_tunnel(id)?;
-    inner.runs.remove(&id);
-    inner
-        .activity
-        .retain(|(server, activity)| server != &tunnel.server || activity.tunnel != tunnel.name);
-    drop(inner);
-    changed(&app);
-    Ok(())
+async fn delete_tunnel(app: AppHandle, id: i64) -> Result<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Desktop>();
+        let mut inner = state.lock()?;
+        if inner.active(id) {
+            return Err("stopBeforeChange");
+        }
+        let (tunnel, has_token) = inner.store.tunnel(id)?;
+        let settings = inner.store.settings()?;
+        if settings.managed_gateway
+            && settings.gateway.server == tunnel.server
+            && tunnel.name.starts_with(&format!("site-{}-", tunnel.port))
+        {
+            let session =
+                secrets::read(&tunnel.server, cloud::SESSION).map_err(|_| "managedUnauthorized")?;
+            process::managed(&settings.gateway, "cloud-revoke", &session, &tunnel.name)?;
+        }
+        if has_token {
+            secrets::remove(&tunnel.server, &tunnel.name)?;
+        }
+        inner.store.delete_tunnel(id)?;
+        inner.runs.remove(&id);
+        inner.activity.retain(|(server, activity)| {
+            server != &tunnel.server || activity.tunnel != tunnel.name
+        });
+        drop(inner);
+        changed(&app);
+        Ok(())
+    })
+    .await
+    .map_err(|_| "desktopState")?
 }
 
 #[tauri::command]
@@ -487,6 +506,10 @@ fn agent_event(app: &AppHandle, id: i64, server: &str, name: &str, event: AgentE
     let Ok(mut inner) = desktop.lock() else {
         return;
     };
+    let managed = inner
+        .store
+        .settings()
+        .is_ok_and(|settings| settings.managed_gateway);
     let Some(run) = inner.runs.get_mut(&id) else {
         return;
     };
@@ -501,7 +524,7 @@ fn agent_event(app: &AppHandle, id: i64, server: &str, name: &str, event: AgentE
             if event
                 .public_url
                 .as_ref()
-                .is_some_and(|link| public_link(link, name)) =>
+                .is_some_and(|link| publication_link(link, name, managed)) =>
         {
             Phase::Connected
         }
@@ -857,6 +880,7 @@ fn main() {
             cloud::managed_sign_in,
             cloud::managed_publish,
             hosting::hosting_action,
+            hosting::hosting_prepare,
             hosting::hosting_folder,
             hosting::hosting_link,
             hosting::preview_plan,

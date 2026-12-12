@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"strings"
+	"sync"
 	"time"
 
 	"relay.local/relay/packages/protocol"
@@ -60,13 +61,16 @@ func StripForwarding(headers http.Header) {
 			delete(headers, name)
 		}
 	}
+	headers.Del(HMRTraceHeader)
 	headers.Del(protocol.TunnelHeader)
 	headers.Del(protocol.PublicURLHeader)
+	headers.Del(protocol.PublicAliasHeader)
 }
 
 func Proxy(transport http.RoundTripper, rewrite func(*httputil.ProxyRequest)) *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{
-		Transport: transport,
+		Transport:  transport,
+		BufferPool: &proxyBuffers,
 		Rewrite: func(request *httputil.ProxyRequest) {
 			StripForwarding(request.Out.Header)
 			rewrite(request)
@@ -109,6 +113,25 @@ func Proxy(transport http.RoundTripper, rewrite func(*httputil.ProxyRequest)) *h
 		},
 		// Flush finite streaming responses without accumulating a full body.
 		FlushInterval: 100 * time.Millisecond,
+	}
+}
+
+const proxyBufferSize = 32 << 10
+
+type proxyBufferPool struct{ pool sync.Pool }
+
+var proxyBuffers proxyBufferPool
+
+func (p *proxyBufferPool) Get() []byte {
+	if buffer, ok := p.pool.Get().(*[proxyBufferSize]byte); ok {
+		return buffer[:]
+	}
+	return make([]byte, proxyBufferSize)
+}
+
+func (p *proxyBufferPool) Put(buffer []byte) {
+	if len(buffer) == proxyBufferSize {
+		p.pool.Put((*[proxyBufferSize]byte)(buffer))
 	}
 }
 

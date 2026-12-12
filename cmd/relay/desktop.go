@@ -13,6 +13,7 @@ import (
 
 	"relay.local/relay/services/agent"
 	"relay.local/relay/services/providers"
+	"relay.local/relay/services/statichost"
 )
 
 // desktopRequest is written by the Tauri backend to an inherited anonymous pipe.
@@ -29,8 +30,11 @@ type desktopRequest struct {
 	Cloudflared     string `json:"cloudflared"`
 	Folder          string `json:"folder"`
 	Label           string `json:"label"`
+	Address         string `json:"address"`
+	Kind            string `json:"kind"`
 	StaticVersion   string `json:"staticVersion"`
 	PlanDigest      string `json:"planDigest"`
+	ReportProgress  bool   `json:"reportProgress"`
 	SPA             bool   `json:"spa"`
 }
 
@@ -60,6 +64,17 @@ func runDesktop(ctx context.Context, input io.Reader, output io.Writer) error {
 	send := func(event desktopEvent) { _ = out.Encode(event) }
 
 	switch request.Action {
+	case "hosting-inspect":
+		plan, err := inspectProject(ctx, request.Folder)
+		var issue *statichost.AssetError
+		switch {
+		case errors.As(err, &issue):
+			return out.Encode(map[string]any{"status": "error", "code": "invalidBuild", "detail": issue})
+		case err != nil:
+			send(desktopEvent{Status: "error", Code: "previewFailed"})
+		default:
+			return out.Encode(map[string]any{"result": plan})
+		}
 	case "preview-plan", "preview-run":
 		plan, err := planPreview(request.Folder)
 		if err != nil {
@@ -88,20 +103,52 @@ func runDesktop(ctx context.Context, input io.Reader, output io.Writer) error {
 			lock.Unlock()
 		}
 		return nil
-	case "static-list", "static-create", "static-update", "static-activate", "static-delete":
-		value, err := agent.Static(ctx, request.Server, request.CAFile, request.ResolveLoopback, request.Token, agent.StaticRequest{
-			Action: request.Action, Name: request.Name, Label: request.Label, Version: request.StaticVersion, Folder: request.Folder, SPA: request.SPA,
-		})
-		if err != nil {
+	case "static-list", "static-create", "static-update", "static-activate", "static-delete", "address-check", "address-change":
+		var progress func(agent.StaticProgress)
+		var frames sync.Mutex
+		done := false
+		if request.ReportProgress {
+			progress = func(event agent.StaticProgress) {
+				frames.Lock()
+				defer frames.Unlock()
+				if !done {
+					_ = out.Encode(map[string]any{"progress": event})
+				}
+			}
+		}
+		folder := request.Folder
+		var value json.RawMessage
+		var err error
+		if request.PlanDigest != "" && (request.Action == "static-create" || request.Action == "static-update") {
+			if progress != nil {
+				progress(agent.StaticProgress{Stage: "build"})
+			}
+			var cleanup func()
+			folder, cleanup, err = buildStatic(ctx, folder, request.PlanDigest)
+			defer cleanup()
+		}
+		if err == nil {
+			value, err = agent.Static(ctx, request.Server, request.CAFile, request.ResolveLoopback, request.Token, agent.StaticRequest{
+				Action: request.Action, Name: request.Name, Label: request.Label, Version: request.StaticVersion, Folder: folder, SPA: request.SPA, Address: request.Address, Kind: request.Kind, Progress: progress,
+			})
+		}
+		frames.Lock()
+		done = true
+		frames.Unlock()
+		var issue *statichost.AssetError
+		switch {
+		case errors.As(err, &issue):
+			return out.Encode(map[string]any{"status": "error", "code": "invalidBuild", "detail": issue})
+		case err != nil:
 			send(desktopEvent{Status: "error", Code: err.Error()})
-		} else {
+		default:
 			_ = out.Encode(struct {
 				Result json.RawMessage `json:"result"`
 			}{Result: value})
 		}
 	case "cloud-enroll", "cloud-allocate", "cloud-revoke", "cloud-signout":
 		reply, err := agent.Managed(ctx, request.Server, request.CAFile, request.ResolveLoopback,
-			request.Action, request.Token, request.Name)
+			request.Action, request.Token, request.Name, request.Address)
 		if err != nil {
 			send(desktopEvent{Status: "error", Code: err.Error()})
 		} else {

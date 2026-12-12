@@ -6,6 +6,7 @@
 			wrap json
 			request>headers delete
 			request>uri delete
+			resp_headers delete
 		}
 	}
 	servers {
@@ -22,6 +23,7 @@
 (relay_backend) {
 	reverse_proxy gateway:8080 {
 		header_up X-Forwarded-Proto https
+		header_up X-Relay-Hmr-Trace {http.request.uuid}
 		stream_timeout 60m
 		stream_close_delay 15s
 	}
@@ -36,6 +38,13 @@
 }
 
 *.{$RELAY_PUBLIC_DOMAIN} {
+	@traceDisabled expression `!{$RELAY_HMR_TRACE:false}`
+	@otherPath not path /_next/hmr */_next/hmr
+	log
+	log_skip @traceDisabled
+	log_skip @otherPath
+	log_append relay_request_id {http.request.uuid}
+
 	@staticEncoded {
 		header_regexp Host ^static-[a-z0-9-]+[.]
 		not header Range *

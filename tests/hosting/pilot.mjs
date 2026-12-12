@@ -12,16 +12,16 @@ import readline from "node:readline";
 export async function pilot(port, html, assets) {
   const {
     RELAY_LAB_CA: caFile, RELAY_LAB_ENV: env, RELAY_TUNNEL_BINARY: binary,
-    RELAY_BENCHMARK_ORIGIN: publicOrigin, RELAY_BENCHMARK_INVITATION_FD: invitationFD,
+    RELAY_LAB_ORIGIN: labOrigin, RELAY_BENCHMARK_ORIGIN: publicOrigin, RELAY_BENCHMARK_INVITATION_FD: invitationFD,
   } = process.env;
   const loopback = !publicOrigin;
-  if (!binary || (loopback && (!caFile || !env))) {
+  if (!binary || (loopback && (!caFile || (!env && !labOrigin)))) {
     throw new Error("Set RELAY_TUNNEL_BINARY and, for the local Compose lab, RELAY_LAB_CA and RELAY_LAB_ENV");
   }
-  if (!loopback && !/^[3-9]$/.test(invitationFD ?? "")) {
+  if ((!loopback || labOrigin) && !/^(?:[3-9]|[1-9][0-9])$/.test(invitationFD ?? "")) {
     throw new Error("Pass the one-time pilot invitation on RELAY_BENCHMARK_INVITATION_FD (3–9)");
   }
-  const origin = new URL(publicOrigin || "https://control.relay-control.test:18443");
+  const origin = new URL(publicOrigin || labOrigin || "https://control.relay-control.test:18443");
   if (origin.protocol !== "https:" || origin.username || origin.password || origin.href !== origin.origin + "/") {
     throw new Error("Set RELAY_BENCHMARK_ORIGIN to an HTTPS origin");
   }
@@ -83,7 +83,7 @@ export async function pilot(port, html, assets) {
   }
 
   const command = [...compose, "exec", "-T", "gateway", "/relay-gateway", "admin", "issue-invite", "local-pilot"];
-  const invitation = loopback
+  const invitation = loopback && !labOrigin
     ? execFileSync("docker", command, { cwd, encoding: "utf8" }).trim()
     : readFileSync(Number(invitationFD), "utf8").trim();
   if (!invitation || invitation.length > 200) throw new Error("Invalid pilot invitation");
@@ -98,7 +98,9 @@ export async function pilot(port, html, assets) {
   const fingerprints = [];
   if (loopback) {
     const control = await controlRequest(server + "/_relay/v1/healthz", "GET");
-    const wildcard = await controlRequest("https://certificate-probe.relay-sites.test:18443/", "GET");
+    const wildcard = await controlRequest(labOrigin
+      ? `https://certificate-probe.relay-tunnels.test:${origin.port}/`
+      : "https://certificate-probe.relay-sites.test:18443/", "GET");
     fingerprints.push(...[control.fingerprint, wildcard.fingerprint].filter(Boolean));
   }
 

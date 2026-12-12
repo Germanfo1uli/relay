@@ -3,6 +3,7 @@ package integration
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -117,6 +118,27 @@ func TestManagedGateway(t *testing.T) {
 	call("DELETE", "tunnels/"+selected.Name, first.Session, nil, 204, nil)
 	event(t, events, "reconnecting")
 	h.get(t, selected.URL, 404)
+	// The same label is allocated atomically even across separate accounts.
+	var live controlplane.Allocation
+	call("GET", "addresses/www", first.Session, nil, 400, nil)
+	call("POST", "tunnels", first.Session, map[string]string{"prefix": "site", "mode": "public", "address": "managed-fixture"}, 201, &live)
+	call("POST", "tunnels", second.Session, map[string]string{"prefix": "site", "mode": "public", "address": "managed-fixture"}, 409, nil)
+	call("PUT", "tunnels/"+live.Name+"/address", second.Session, map[string]string{"address": "stolen-fixture"}, 404, nil)
+	aliasEvents, _, _ := h.start(t, live.Name, live.Token, port)
+	if connected := event(t, aliasEvents, "connected"); connected.PublicURL != live.URL {
+		t.Fatalf("unexpected alias %s", connected.PublicURL)
+	}
+	h.get(t, live.URL, 200)
+	var changed struct{ URL string }
+	call("PUT", "tunnels/"+live.Name+"/address", first.Session, map[string]string{"address": "renamed-fixture"}, 200, &changed)
+	event(t, aliasEvents, "reconnecting")
+	if connected := event(t, aliasEvents, "connected"); connected.PublicURL != changed.URL {
+		t.Fatalf("unexpected alias after reconnect %s", connected.PublicURL)
+	}
+	h.get(t, live.URL, 404)
+	h.get(t, changed.URL, 200)
+	call("DELETE", "tunnels/"+live.Name, first.Session, nil, 204, nil)
+	call("POST", "tunnels", second.Session, map[string]string{"prefix": "site", "mode": "public", "address": "renamed-fixture"}, 409, nil)
 	call("DELETE", "session", first.Session, nil, 204, nil)
 	call("GET", "tunnels", first.Session, nil, 401, nil)
 
@@ -124,7 +146,32 @@ func TestManagedGateway(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	temporary, err := store.Allocate(t.Context(), account, "timed", "temporary", 75*time.Millisecond)
+	// Competing requests start together and can never both reserve the name.
+	type result struct {
+		allocation controlplane.Allocation
+		err        error
+	}
+	start := make(chan struct{})
+	results := make(chan result, 2)
+	for range 2 {
+		go func() {
+			<-start
+			allocation, err := store.Allocate(t.Context(), account, "race", "public", 0, "race-fixture")
+			results <- result{allocation, err}
+		}()
+	}
+	close(start)
+	a, b := <-results, <-results
+	if a.err != nil {
+		a, b = b, a
+	}
+	if a.err != nil || !errors.Is(b.err, controlplane.ErrAddressTaken) {
+		t.Fatalf("concurrent allocation got %v and %v", a.err, b.err)
+	}
+	if err := store.Revoke(t.Context(), account, a.allocation.Name); err != nil {
+		t.Fatal(err)
+	}
+	temporary, err := store.Allocate(t.Context(), account, "timed", "temporary", 75*time.Millisecond, "")
 	if err != nil {
 		t.Fatal(err)
 	}

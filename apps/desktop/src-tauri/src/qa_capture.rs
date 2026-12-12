@@ -33,6 +33,54 @@ struct FixtureTunnel {
     token_file: PathBuf,
 }
 
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HostingFixture {
+    server: String,
+    ca_file: String,
+    invitation_file: PathBuf,
+    port: u16,
+    output: PathBuf,
+    update: PathBuf,
+}
+
+fn hosting_fixture() -> Option<HostingFixture> {
+    let path = PathBuf::from(std::env::var_os("RELAY_QA_HOSTING_SCENARIO")?);
+    if !path.is_absolute() || std::env::var_os("RELAY_TEST_PROFILE").is_none() {
+        return None;
+    }
+    let data: HostingFixture = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    data.server
+        .starts_with("https://control.relay-control.test:")
+        .then_some(data)
+}
+
+pub fn hosting_gateway() -> Option<crate::model::Gateway> {
+    let data = hosting_fixture()?;
+    Some(crate::model::Gateway {
+        server: data.server,
+        ca_file: data.ca_file,
+        resolve_loopback: true,
+    })
+}
+
+pub fn hosting_invitation() -> Option<Zeroizing<String>> {
+    let data = hosting_fixture()?;
+    let token = Zeroizing::new(std::fs::read_to_string(data.invitation_file).ok()?);
+    Some(Zeroizing::new(token.trim().to_owned()))
+}
+
+pub fn hosting_folder() -> Option<Option<String>> {
+    static SELECTION: AtomicU32 = AtomicU32::new(0);
+    let data = hosting_fixture()?;
+    let path = match SELECTION.fetch_add(1, Ordering::Relaxed) {
+        0 => return Some(None),
+        1 => data.output,
+        _ => data.update,
+    };
+    Some(path.into_os_string().into_string().ok())
+}
+
 fn fixture() -> Option<Fixture> {
     let path = PathBuf::from(std::env::var_os("RELAY_QA_SCENARIO")?);
     if !path.is_absolute() || std::env::var_os("RELAY_TEST_PROFILE").is_none() {
@@ -95,7 +143,9 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
                 )?;
                 std::fs::write(folder.join("ready-ms"), crate::model::now().to_string())
                     .map_err(|error| error.to_string())?;
-                if let Some(port) = std::env::var("RELAY_QA_QUICK_PORT")
+                if let Some(fixture) = hosting_fixture() {
+                    hosting_scenario(&window, &folder, &fixture).map(Some)
+                } else if let Some(port) = std::env::var("RELAY_QA_QUICK_PORT")
                     .ok()
                     .and_then(|value| value.parse::<u16>().ok())
                     .filter(|port| *port != 0)
@@ -222,6 +272,320 @@ fn snapshots_enabled() -> bool {
     std::env::var_os("RELAY_QA_NO_SNAPSHOTS").is_none()
 }
 
+fn hosting_scenario(
+    window: &WebviewWindow,
+    folder: &Path,
+    fixture: &HostingFixture,
+) -> TestResult<serde_json::Value> {
+    eval(
+        window,
+        "localStorage.removeItem('relay-hosting-onboarding'); window.setTimeout(() => location.reload(), 10);",
+    )?;
+    wait(
+        window,
+        "document.querySelector('dialog[open] [class*=hosting-spotlight]')",
+    )?;
+    eval(window, include_str!("../../tests/native-scenario.js"))?;
+    wait(
+        window,
+        "document.documentElement.lang === 'ru' && document.documentElement.dataset.theme === 'dark' && q.has('Добро пожаловать в Relay')",
+    )?;
+    shot(window, folder, "00-welcome-dark-ru")?;
+    eval(window, "q.click('Пропустить обучение');")?;
+    wait(window, "!document.querySelector('dialog[open]')")?;
+    eval(window, "document.querySelector('.side-settings').click();")?;
+    wait(window, "q.has('Справочник')")?;
+    eval(window, "q.click('Справочник');")?;
+    wait(window, "document.activeElement?.id === 'handbook-title'")?;
+    eval(
+        window,
+        "document.querySelector('.handbook details').open = true;",
+    )?;
+    shot(window, folder, "00a-handbook-dark-ru")?;
+    eval(
+        window,
+        "document.querySelector('.main-pane').scrollTop = 0;",
+    )?;
+    eval(
+        window,
+        "q.field('Тема','Светлая'); q.field('Язык','English'); q.click('Сохранить');",
+    )?;
+    wait(
+        window,
+        "document.documentElement.lang === 'en' && document.documentElement.dataset.theme === 'light'",
+    )?;
+    eval(
+        window,
+        "localStorage.removeItem('relay-hosting-onboarding'); window.setTimeout(() => location.reload(), 10);",
+    )?;
+    wait(window, "document.querySelector('.welcome-content')")?;
+    eval(window, include_str!("../../tests/native-scenario.js"))?;
+    wait(window, "q.has('Welcome to Relay')")?;
+    shot(window, folder, "01-welcome")?;
+    eval(window, "q.click('Get started');")?;
+    wait(
+        window,
+        "document.querySelector('nav [aria-current=page]')?.textContent.includes('Local Sites')",
+    )?;
+    eval(
+        window,
+        "q.click('Overview', document.querySelector('nav'));",
+    )?;
+    wait(window, "document.querySelector('.hosting-intro')")?;
+    shot(window, folder, "01a-overview")?;
+    eval(window, "q.click('Hints');")?;
+    wait(window, "q.has('Resume guide')")?;
+    eval(window, "q.click('Hints');")?;
+    wait(
+        window,
+        "document.querySelector('.hosting-coach [role=progressbar] svg')",
+    )?;
+    eval(window, "q.click('Optimized Preview');")?;
+    wait(
+        window,
+        "document.querySelector('dialog[open] .hosting-controls')",
+    )?;
+    eval(window, "q.click('Choose folder');")?;
+    wait(
+        window,
+        "document.querySelector('.hosting-controls[aria-busy=false]') && !document.querySelector('dialog[open] .banner')",
+    )?;
+    shot(window, folder, "01b-folder-cancelled")?;
+    eval(window, "q.click('Close');")?;
+    wait(window, "!document.querySelector('dialog[open]')")?;
+    eval(window, "q.click('New publication');")?;
+    wait(window, "document.querySelector('.publication-wizard')")?;
+    shot(window, folder, "01c-publication-wizard")?;
+    eval(window, "q.click('Close');")?;
+    wait(window, "!document.querySelector('dialog[open]')")?;
+    eval(
+        window,
+        "q.click('Local Sites', document.querySelector('nav'));",
+    )?;
+    wait(
+        window,
+        &format!(
+            "Array.from(document.querySelectorAll('.discovered-service code')).some(el => el.textContent.endsWith(':{0}'))",
+            fixture.port,
+        ),
+    )?;
+    shot(window, folder, "02-local-sites")?;
+    eval(window, &format!("q.service({});", fixture.port))?;
+    wait(
+        window,
+        "q.has('invitation') && document.querySelector('dialog[open]')",
+    )?;
+    shot(window, folder, "03-invitation")?;
+    eval(window, "q.click('Connect Relay Cloud');")?;
+    wait(
+        window,
+        "document.querySelector('dialog[open] .site-address input')",
+    )?;
+    eval(
+        window,
+        "q.set(document.querySelector('dialog[open] .site-address input'), 'native-live');",
+    )?;
+    wait(
+        window,
+        "q.has('Address is available') && document.querySelector('dialog[open] button[type=submit]:not(:disabled)')",
+    )?;
+    shot(window, folder, "04-live-address")?;
+    eval(window, "q.click('Publish tunnel');")?;
+    wait(
+        window,
+        "q.has('native-live.relay-tunnels.test') && document.querySelector('.tunnel-row.connected')",
+    )?;
+    shot(window, folder, "05-live-published")?;
+    eval(
+        window,
+        "q.click('Open website', document.querySelector('.publication-result.live'));",
+    )?;
+    wait(window, "q.has('Use Published Sites')")?;
+    std::fs::write(folder.join("live-ready"), "").map_err(|error| error.to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !folder.join("live-verified").exists() {
+        if Instant::now() >= deadline {
+            return Err("The browser did not verify the live HMR route".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    eval(
+        window,
+        "q.click('Published Sites', document.querySelector('nav'));",
+    )?;
+    wait(
+        window,
+        "document.querySelector('.tunnel-row.connected [role=switch]') && q.has('Use Published Sites')",
+    )?;
+    eval(
+        window,
+        "document.querySelector('.tunnel-row.connected [role=switch]').click();",
+    )?;
+    wait(window, "!document.querySelector('.tunnel-row.connected')")?;
+    shot(window, folder, "06-live-stopped")?;
+    eval(window, "q.click('Next');")?;
+    wait(window, "q.has('Open Permanent Hosting')")?;
+    eval(window, "q.click('Open Permanent Hosting');")?;
+    wait(
+        window,
+        "document.querySelector('dialog[open] .hosting-controls')",
+    )?;
+    eval(window, "q.click('Choose folder');")?;
+    wait(window, "q.has('Build passed validation')")?;
+    eval(
+        window,
+        "q.set(document.querySelector('dialog[open] .site-address input'), 'native-permanent');",
+    )?;
+    wait(
+        window,
+        "q.has('Address is available') && document.querySelector('dialog[open] button[type=submit]:not(:disabled)')",
+    )?;
+    shot(window, folder, "07-static-validation")?;
+    eval(window, "q.click('Publish');")?;
+    wait(
+        window,
+        "q.has('The home page responds over HTTPS') && q.has('native-permanent.relay-tunnels.test')",
+    )?;
+    shot(window, folder, "08-static-published")?;
+    eval(window, "q.click('Close');")?;
+    wait(window, "!document.querySelector('dialog[open]')")?;
+    eval(
+        window,
+        "q.click('Overview', document.querySelector('nav'));",
+    )?;
+    wait(
+        window,
+        "document.querySelector('.overview .website-row') && q.has('native-permanent.relay-tunnels.test')",
+    )?;
+    shot(window, folder, "08a-overview-published")?;
+    eval(window, "q.click('Permanent Hosting');")?;
+    wait(
+        window,
+        "document.querySelector('dialog[open] .quick-publication')",
+    )?;
+    eval(window, "q.click('Domains');")?;
+    wait(
+        window,
+        "document.querySelector('dialog[open] .quick-publication .site-address input')",
+    )?;
+    eval(
+        window,
+        "q.set(document.querySelector('dialog[open] .quick-publication .site-address input'), 'native-renamed');",
+    )?;
+    wait(
+        window,
+        "q.has('Address is available') && document.querySelector('.quick-publication button[type=submit]:not(:disabled)')",
+    )?;
+    shot(window, folder, "09-domains")?;
+    eval(window, "q.click('Change address');")?;
+    wait(window, "q.has('native-renamed.relay-tunnels.test')")?;
+    eval(window, "q.click('Update'); q.click('Choose folder');")?;
+    wait(
+        window,
+        "q.has('Build passed validation') && document.querySelector('.hosting-controls form button[type=submit]:not(:disabled)')",
+    )?;
+    eval(
+        window,
+        "document.querySelector('.hosting-controls form button[type=submit]').click();",
+    )?;
+    wait(
+        window,
+        "document.querySelector('.quick-publication select')",
+    )?;
+    eval(
+        window,
+        "const select = document.querySelector('.quick-publication select'); q.set(select, select.options[1].value); q.click('Roll back');",
+    )?;
+    wait(
+        window,
+        "!document.querySelector('.hosting-controls[aria-busy=true]')",
+    )?;
+    shot(window, folder, "10-static-rollback")?;
+    eval(window, "q.click('Delete');")?;
+    wait(
+        window,
+        "document.querySelector('.quick-publication [role=group]')",
+    )?;
+    eval(
+        window,
+        "q.click('Delete', document.querySelector('.quick-publication [role=group]'));",
+    )?;
+    wait(window, "q.has('No static sites published yet.')")?;
+    eval(window, "q.click('Close');")?;
+    wait(window, "!document.querySelector('dialog[open]')")?;
+    eval(window, "document.querySelector('.side-settings').click();")?;
+    wait(window, "q.has('Appearance')")?;
+    shot(window, folder, "11-settings-light")?;
+    eval(
+        window,
+        "q.click('Projects', document.querySelector('nav'));",
+    )?;
+    wait(
+        window,
+        "document.querySelector('main h1')?.textContent === 'Projects'",
+    )?;
+    shot(window, folder, "12-projects")?;
+    eval(
+        window,
+        "q.click('Diagnostics', document.querySelector('nav'));",
+    )?;
+    wait(
+        window,
+        "document.querySelector('nav [aria-current=page]')?.getAttribute('aria-label') === 'Diagnostics'",
+    )?;
+    shot(window, folder, "13-diagnostics")?;
+    eval(window, "document.querySelector('.side-settings').click();")?;
+    wait(window, "q.has('Appearance')")?;
+    eval(
+        window,
+        "q.field('Theme','Dark'); q.field('Language','Русский'); q.click('Save');",
+    )?;
+    wait(
+        window,
+        "document.documentElement.dataset.theme === 'dark' && document.documentElement.lang === 'ru'",
+    )?;
+    eval(window, "q.click('Обзор', document.querySelector('nav'));")?;
+    wait(window, "document.querySelector('.overview')")?;
+    for (width, height) in [(900, 650), (1024, 768), (1280, 800), (1440, 900)] {
+        window
+            .set_size(tauri::LogicalSize::new(f64::from(width), f64::from(height)))
+            .map_err(|error| error.to_string())?;
+        wait(
+            window,
+            &format!("Math.abs(window.innerWidth - {width}) <= 4"),
+        )?;
+        wait(
+            window,
+            "document.querySelector('.main-pane').scrollWidth <= document.querySelector('.main-pane').clientWidth + 1",
+        )?;
+        shot(
+            window,
+            folder,
+            &format!("14-overview-dark-{width}x{height}"),
+        )?;
+    }
+    window
+        .set_fullscreen(true)
+        .map_err(|error| error.to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !window.is_fullscreen().map_err(|error| error.to_string())? {
+        if Instant::now() > deadline {
+            return Err("the native window did not enter fullscreen".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    shot(window, folder, "15-overview-fullscreen")?;
+    window
+        .set_fullscreen(false)
+        .map_err(|error| error.to_string())?;
+    Ok(
+        serde_json::json!({ "status": "passed", "engine": "WKWebView", "managed": true, "openAction": true,
+        "static": {"publish": true, "rename": true, "update": true, "rollback": true, "delete": true},
+        "localizations": ["en", "ru"], "themes": ["dark", "light"],
+        "viewports": ["900x650", "1024x768", "1280x800", "1440x900", "fullscreen"] }),
+    )
+}
+
 fn quick_scenario(
     window: &WebviewWindow,
     folder: &Path,
@@ -230,7 +594,11 @@ fn quick_scenario(
     wait(window, "document.querySelector('.hosting-intro')")?;
     eval(window, include_str!("../../tests/native-scenario.js"))?;
     shot(window, folder, "00-hosting-home")?;
-    eval(window, "q.click('Local Sites');")?;
+    eval(
+        window,
+        "q.click('Skip the guide'); q.click('Settings'); document.querySelector('details').open = true;",
+    )?;
+    eval(window, "q.click('Quick Publish');")?;
     wait(window, "document.querySelector('.quick-provider')")?;
     wait(
         window,
@@ -321,9 +689,12 @@ fn scenario(
     folder: &Path,
     fixture: &Fixture,
 ) -> TestResult<serde_json::Value> {
-    wait(window, "document.querySelector('.quick-provider')")?;
     eval(window, include_str!("../../tests/native-scenario.js"))?;
-    eval(window, "q.click('Your Gateway');")?;
+    wait(window, "q.has('Welcome to Relay')")?;
+    eval(
+        window,
+        "q.click('Skip the guide'); document.querySelector('.side-gateway').click();",
+    )?;
     wait(window, "document.querySelector('.welcome-scene h1')")?;
     let a = fixture
         .tunnels
@@ -422,7 +793,7 @@ fn scenario(
         window,
         "document.documentElement.dataset.theme === 'light' && document.documentElement.lang === 'ru'",
     )?;
-    eval(window, "q.click('Туннели');")?;
+    eval(window, "q.click('Опубликованные сайты');")?;
     wait(
         window,
         "document.querySelectorAll('.tunnel-row.connected').length === 2",

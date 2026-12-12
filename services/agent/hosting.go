@@ -17,12 +17,41 @@ import (
 )
 
 type StaticRequest struct {
-	Action  string
-	Name    string
-	Label   string
-	Version string
-	Folder  string
-	SPA     bool
+	Action   string
+	Name     string
+	Label    string
+	Version  string
+	Folder   string
+	Address  string
+	Kind     string
+	SPA      bool
+	Progress func(StaticProgress)
+}
+
+type StaticProgress struct {
+	Stage string `json:"stage"`
+	Files int    `json:"files,omitempty"`
+	Bytes int64  `json:"bytes,omitempty"`
+	Total int64  `json:"total,omitempty"`
+}
+
+type uploadProgress struct {
+	reader               io.Reader
+	report               func(StaticProgress)
+	size, sent, previous int64
+}
+
+func (u *uploadProgress) Read(data []byte) (int, error) {
+	n, err := u.reader.Read(data)
+	u.sent += int64(n)
+	if u.sent-u.previous >= 256<<10 || n > 0 && u.sent == u.size {
+		u.report(StaticProgress{Stage: "upload", Bytes: u.sent, Total: u.size})
+		u.previous = u.sent
+		if u.sent == u.size {
+			u.report(StaticProgress{Stage: "server_validation", Bytes: u.sent, Total: u.size})
+		}
+	}
+	return n, err
 }
 
 func Static(ctx context.Context, address, caFile string, loopback bool, token string, input StaticRequest) (json.RawMessage, error) {
@@ -37,7 +66,8 @@ func Static(ctx context.Context, address, caFile string, loopback bool, token st
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	origin.Path = "/_relay/v1/cloud/sites"
-	if input.Action != "static-list" && input.Action != "static-create" {
+	if input.Action != "static-list" && input.Action != "static-create" &&
+		input.Action != "address-check" && input.Action != "address-change" {
 		if !protocol.IsLabel(input.Name) || !strings.HasPrefix(input.Name, "static-") {
 			return nil, errors.New("invalidSite")
 		}
@@ -49,6 +79,18 @@ func Static(ctx context.Context, address, caFile string, loopback bool, token st
 	method := http.MethodGet
 	switch input.Action {
 	case "static-list":
+	case "address-check":
+		if !protocol.IsLabel(input.Address) {
+			return nil, errors.New("invalidAddress")
+		}
+		origin.Path = "/_relay/v1/cloud/addresses/" + input.Address
+	case "address-change":
+		if !protocol.IsLabel(input.Name) || input.Kind != "sites" && input.Kind != "tunnels" {
+			return nil, errors.New("invalidSite")
+		}
+		origin.Path = "/_relay/v1/cloud/" + input.Kind + "/" + input.Name + "/address"
+		data, _ := json.Marshal(map[string]string{"address": input.Address})
+		body, method = bytes.NewReader(data), http.MethodPut
 	case "static-create", "static-update":
 		if input.Action == "static-create" && (!protocol.IsLabel(input.Label) || len(input.Label) > 20) {
 			return nil, errors.New("invalidSite")
@@ -66,8 +108,21 @@ func Static(ctx context.Context, address, caFile string, loopback bool, token st
 			return nil, errors.New("hostingUnavailable")
 		}
 		defer file.Close()
-		if err := statichost.Pack(ctx, input.Folder, file); err != nil {
-			return nil, errors.New("invalidBuild")
+		var report statichost.PackReport
+		if input.Progress != nil {
+			input.Progress(StaticProgress{Stage: "packaging"})
+			report = func(files int, bytes int64) {
+				if files == 1 || files%16 == 0 {
+					input.Progress(StaticProgress{Stage: "packaging", Files: files, Bytes: bytes})
+				}
+			}
+		}
+		if err := statichost.PackWithReport(ctx, input.Folder, file, report); err != nil {
+			var issue *statichost.AssetError
+			if errors.As(err, &issue) {
+				return nil, issue
+			}
+			return nil, errors.New("hostingUnavailable")
 		}
 		size, err = file.Seek(0, io.SeekCurrent)
 		if err != nil {
@@ -77,6 +132,10 @@ func Static(ctx context.Context, address, caFile string, loopback bool, token st
 			return nil, errors.New("invalidBuild")
 		}
 		body, contentType, method = file, "application/zip", http.MethodPost
+		if input.Progress != nil {
+			input.Progress(StaticProgress{Stage: "upload", Total: size})
+			body = &uploadProgress{reader: file, size: size, report: input.Progress}
+		}
 	case "static-activate":
 		if len(input.Version) != 64 || strings.Trim(input.Version, "0123456789abcdef") != "" {
 			return nil, errors.New("invalidSite")
@@ -101,6 +160,9 @@ func Static(ctx context.Context, address, caFile string, loopback bool, token st
 	if input.Label != "" {
 		request.Header.Set("X-Relay-Site", input.Label)
 	}
+	if input.Action == "static-create" && input.Address != "" {
+		request.Header.Set("X-Relay-Address", input.Address)
+	}
 	if input.SPA {
 		request.Header.Set("X-Relay-SPA", "true")
 	}
@@ -117,12 +179,48 @@ func Static(ctx context.Context, address, caFile string, loopback bool, token st
 		if err != nil || len(body) > 65536 || !json.Valid(body) {
 			return nil, errors.New("hostingUnavailable")
 		}
+		if input.Address != "" && (input.Action == "static-create" || input.Action == "address-change") {
+			var site struct {
+				URL  string
+				Name string
+			}
+			if err := json.Unmarshal(body, &site); err != nil || !validPublicURL(site.URL, strings.ToLower(input.Address)) {
+				if input.Action == "static-create" {
+					_, _ = Static(ctx, address, caFile, loopback, token, StaticRequest{Action: "static-delete", Name: site.Name})
+				}
+				return nil, errors.New("addressUnsupported")
+			}
+		}
+		if response.StatusCode == http.StatusCreated && input.Progress != nil && (input.Action == "static-create" || input.Action == "static-update") {
+			input.Progress(StaticProgress{Stage: "activation"})
+			var site map[string]any
+			if err := json.Unmarshal(body, &site); err == nil && site != nil {
+				input.Progress(StaticProgress{Stage: "availability"})
+				address, _ := site["url"].(string)
+				site["available"] = staticAvailable(ctx, client, address)
+				body, _ = json.Marshal(site)
+			}
+		}
 		return body, nil
 	case http.StatusUnauthorized:
 		return nil, errors.New("managedUnauthorized")
 	case http.StatusNotFound:
 		return nil, errors.New("hostingNotFound")
+	case http.StatusConflict:
+		return nil, errors.New("addressTaken")
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
+		var failure struct {
+			Error  string                 `json:"error"`
+			Detail *statichost.AssetError `json:"detail"`
+		}
+		if err := json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&failure); err == nil {
+			if failure.Detail != nil {
+				return nil, failure.Detail
+			}
+			if failure.Error == "invalid_address" {
+				return nil, errors.New("invalidAddress")
+			}
+		}
 		return nil, errors.New("invalidBuild")
 	case http.StatusTooManyRequests:
 		return nil, errors.New("hostingBusy")
@@ -131,4 +229,23 @@ func Static(ctx context.Context, address, caFile string, loopback bool, token st
 	default:
 		return nil, errors.New("hostingUnavailable")
 	}
+}
+
+func staticAvailable(ctx context.Context, client *http.Client, address string) bool {
+	site, err := parseHTTPSOrigin(address)
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, site.String(), nil)
+	if err != nil {
+		return false
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	return res.StatusCode == http.StatusOK && strings.HasPrefix(res.Header.Get("Content-Type"), "text/html")
 }

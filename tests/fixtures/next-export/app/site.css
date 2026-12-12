@@ -1,0 +1,21 @@
+@font-face {
+  font-family: Fixture;
+  src: url("next/dist/next-devtools/server/font/geist-latin.woff2") format("woff2");
+  font-display: swap;
+}
+body { font-family: Fixture, system-ui, sans-serif; margin: 3rem; }
+main { display: grid; justify-items: start; gap: 1rem; }
+.intro {
+  position: fixed;
+  inset: 0;
+  background: #131522;
+  animation: intro 4.7s both;
+  pointer-events: none;
+}
+@keyframes intro {
+  0%, 75% { opacity: 1; visibility: visible; }
+  100% { opacity: 0; visibility: hidden; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .intro { display: none; }
+}

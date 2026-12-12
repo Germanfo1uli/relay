@@ -3,15 +3,23 @@ use serde::{Deserialize, Serialize};
 use std::io::BufReader;
 use std::process::{Child, ChildStdin};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 #[tauri::command]
-pub async fn hosting_folder(app: AppHandle) -> Result<Option<String>> {
+pub async fn hosting_folder(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<Option<String>> {
+    #[cfg(all(target_os = "macos", feature = "qa-capture"))]
+    if let Some(folder) = crate::qa_capture::hosting_folder() {
+        return Ok(folder);
+    }
     tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
             .file()
+            .set_parent(&window)
             .blocking_pick_folder()
             .map(|picked| {
                 picked
@@ -31,28 +39,44 @@ pub async fn hosting_folder(app: AppHandle) -> Result<Option<String>> {
 pub async fn hosting_action(
     app: AppHandle,
     input: process::HostingInput,
-) -> Result<serde_json::Value> {
+) -> std::result::Result<serde_json::Value, process::HostingError> {
     tauri::async_runtime::spawn_blocking(move || {
         let settings = app.state::<Desktop>().lock()?.store.settings()?;
         if !settings.managed_gateway {
-            return Err("managedUnauthorized");
+            return Err("managedUnauthorized".into());
         }
         let gateway = settings.gateway.validated()?;
         let session = secrets::read(&gateway.server, crate::cloud::SESSION)
             .map_err(|_| "managedUnauthorized")?;
-        process::static_action(&gateway, &session, &input)
+        if !input.plan_digest.is_empty() && !input.build_consent {
+            return Err("consentRequired".into());
+        }
+        process::static_action(&gateway, &session, &input, |progress| {
+            let _ = app.emit("relay-hosting-progress", progress);
+        })
     })
     .await
     .map_err(|_| "hostingUnavailable")?
 }
 
 #[tauri::command]
+pub async fn hosting_prepare(
+    folder: String,
+) -> std::result::Result<serde_json::Value, process::HostingError> {
+    tauri::async_runtime::spawn_blocking(move || process::inspect_hosting(&folder))
+        .await
+        .map_err(|_| "hostingUnavailable")?
+}
+
+#[tauri::command]
 pub fn hosting_link(app: AppHandle, address: String, copy: bool) -> Result<()> {
     let url = url::Url::parse(&address).map_err(|_| "invalidSite")?;
     if url.scheme() != "https"
-        || !url
-            .host_str()
-            .is_some_and(|host| host.starts_with("static-"))
+        || !url.host_str().is_some_and(|host| {
+            host.starts_with("static-")
+                || host.ends_with(".relayhost.online")
+                || host.ends_with(".relay-tunnels.test")
+        })
         || url.query().is_some()
         || url.fragment().is_some()
         || url.path() != "/"

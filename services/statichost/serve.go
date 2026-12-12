@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
-	"mime"
 	"net/http"
 	"os"
 	"path"
@@ -48,6 +47,11 @@ func Handler(storage, account, site string, release Release) http.Handler {
 			return
 		}
 		file, err := root.Open(name)
+		if err != nil && path.Ext(name) == "" {
+			if page, pageErr := root.Open(name + ".html"); pageErr == nil {
+				name, file, err = name+".html", page, nil
+			}
+		}
 		if err != nil && spa && path.Ext(name) == "" && strings.Contains(r.Header.Get("Accept"), "text/html") {
 			name = "index.html"
 			file, err = root.Open(name)
@@ -63,7 +67,12 @@ func Handler(storage, account, site string, release Release) http.Handler {
 			return
 		}
 		ext := strings.ToLower(path.Ext(name))
-		if kind := mime.TypeByExtension(ext); kind != "" {
+		kind, allowed := assetMIME(name)
+		if !allowed || (ext == "" && !validPNGHeader(file)) {
+			http.NotFound(w, r)
+			return
+		}
+		if kind != "" {
 			w.Header().Set("Content-Type", kind)
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")

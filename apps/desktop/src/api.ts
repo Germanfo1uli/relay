@@ -34,7 +34,7 @@ export type Snapshot = { settings: Settings; tunnels: Tunnel[]; projects: Projec
 export const desktop = isTauri();
 export const emptyGateway: Gateway = { server: "", caFile: "", resolveLoopback: false };
 export const defaultSettings: Settings = {
-  gateway: emptyGateway, theme: "dark", language: "en", paletteKey: "k",
+  gateway: emptyGateway, theme: "dark", language: "ru", paletteKey: "k",
   managedGateway: false,
   keepRunning: true, notifications: true, discoverOnOpen: true,
 };
@@ -66,7 +66,7 @@ export const api = {
   quickLink: (port: number, action: "copy" | "open") => invoke<void>("quick_link", { port, action }),
   quickRecording: (port: number, action: "clear" | "pause" | "resume") => invoke<void>("quick_recording", { port, action }),
   managedSignIn: (defaultCloud = false) => invoke<boolean>("managed_sign_in", { defaultCloud }),
-  managedPublish: (port: number) => invoke<number>("managed_publish", { port, consent: true }),
+  managedPublish: (port: number, address?: string) => invoke<number>("managed_publish", { port, address, consent: true }),
   subscribe: (onChange: () => void) => listen("relay-changed", onChange),
 };
 

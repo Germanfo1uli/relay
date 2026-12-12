@@ -20,6 +20,7 @@ services:
     environment:
       RELAY_CONTROL_HOST: "${RELAY_CONTROL_HOST:?set RELAY_CONTROL_HOST}"
       RELAY_PUBLIC_DOMAIN: "${RELAY_PUBLIC_DOMAIN:?set RELAY_PUBLIC_DOMAIN}"
+      RELAY_HMR_TRACE: "${RELAY_HMR_TRACE:-false}"
       RELAY_ACME_EMAIL: "${RELAY_ACME_EMAIL:?set RELAY_ACME_EMAIL}"
     networks:
       edge:
@@ -48,6 +49,7 @@ services:
     environment:
       RELAY_CONTROL_HOST: "${RELAY_CONTROL_HOST:?set RELAY_CONTROL_HOST}"
       RELAY_PUBLIC_DOMAIN: "${RELAY_PUBLIC_DOMAIN:?set RELAY_PUBLIC_DOMAIN}"
+      RELAY_HMR_TRACE: "${RELAY_HMR_TRACE:-false}"
       RELAY_DATABASE_DSN_FILE: /run/relay/database-dsn
       GOMEMLIMIT: "${RELAY_GO_MEMORY:-278MiB}"
       GOMAXPROCS: "2"

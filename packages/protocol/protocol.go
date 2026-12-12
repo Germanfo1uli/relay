@@ -18,12 +18,13 @@ import (
 )
 
 const (
-	AgentPath       = "/_relay/v1/connect"
-	HealthPath      = "/_relay/v1/healthz"
-	Subprotocol     = "relay.yamux.v1"
-	TunnelHeader    = "Relay-Tunnel"
-	PublicURLHeader = "Relay-Public-URL"
-	ReadyFrame      = "relay/1 ready\n"
+	AgentPath         = "/_relay/v1/connect"
+	HealthPath        = "/_relay/v1/healthz"
+	Subprotocol       = "relay.yamux.v1"
+	TunnelHeader      = "Relay-Tunnel"
+	PublicURLHeader   = "Relay-Public-URL"
+	PublicAliasHeader = "Relay-Public-Alias"
+	ReadyFrame        = "relay/1 ready\n"
 
 	MaxHeaderBytes   = 32 << 10
 	MaxRequestBytes  = 8 << 20

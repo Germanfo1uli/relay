@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"relay.local/relay/packages/protocol"
@@ -16,9 +17,10 @@ type ManagedReply struct {
 	Session string `json:"session,omitempty"`
 	Name    string `json:"name,omitempty"`
 	Token   string `json:"token,omitempty"`
+	URL     string `json:"url,omitempty"`
 }
 
-func Managed(ctx context.Context, address, caFile string, loopback bool, action, token, name string) (ManagedReply, error) {
+func Managed(ctx context.Context, address, caFile string, loopback bool, action, token, name, addressLabel string) (ManagedReply, error) {
 	var result ManagedReply
 	if !protocol.IsToken(token) {
 		return result, errors.New("managedUnauthorized")
@@ -42,7 +44,11 @@ func Managed(ctx context.Context, address, caFile string, loopback bool, action,
 			return result, errors.New("invalidTunnel")
 		}
 		origin.Path = prefix + "tunnels"
-		body, _ = json.Marshal(map[string]string{"prefix": name, "mode": "public"})
+		data := map[string]string{"prefix": name, "mode": "public"}
+		if addressLabel != "" {
+			data["address"] = addressLabel
+		}
+		body, _ = json.Marshal(data)
 	case "cloud-revoke":
 		if !protocol.IsLabel(name) {
 			return result, errors.New("invalidTunnel")
@@ -80,6 +86,10 @@ func Managed(ctx context.Context, address, caFile string, loopback bool, action,
 		return result, errors.New("managedUnauthorized")
 	case http.StatusTooManyRequests:
 		return result, errors.New("busy")
+	case http.StatusConflict:
+		return result, errors.New("addressTaken")
+	case http.StatusBadRequest:
+		return result, errors.New("invalidAddress")
 	default:
 		return result, errors.New("managedUnavailable")
 	}
@@ -92,6 +102,10 @@ func Managed(ctx context.Context, address, caFile string, loopback bool, action,
 	if (action == "cloud-enroll" && !protocol.IsToken(result.Session)) ||
 		(action == "cloud-allocate" && (!protocol.IsLabel(result.Name) || !protocol.IsToken(result.Token))) {
 		return ManagedReply{}, errors.New("managedUnavailable")
+	}
+	if action == "cloud-allocate" && addressLabel != "" && !validPublicURL(result.URL, strings.ToLower(addressLabel)) {
+		_, _ = Managed(ctx, address, caFile, loopback, "cloud-revoke", token, result.Name, "")
+		return ManagedReply{}, errors.New("addressUnsupported")
 	}
 	return result, nil
 }

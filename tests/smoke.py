@@ -16,6 +16,7 @@ from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = Path(__file__).resolve().parents[1]
+NEXT = ROOT / "tests/fixtures/next-export"
 CONTROL = "control.relay-control.test"
 DOMAIN = "relay-tunnels.test"
 PUBLIC = f"portfolio.{DOMAIN}"
@@ -93,31 +94,76 @@ def wait_event(channel, status):
     raise RuntimeError(f"agent did not report {status!r}; last event {last!r}")
 
 
-def run(directory, caddy):
+def certificate(install):
+    ca, key = install / "cert.pem", install / "key.pem"
+    cert_config = install / "openssl.cnf"
+    cert_config.write_text(
+        "[req]\nprompt=no\ndistinguished_name=subject\nx509_extensions=ext\n"
+        "[subject]\nCN=Relay Local Smoke Test\n[ext]\n"
+        "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,digitalSignature\n"
+        f"extendedKeyUsage=serverAuth\nsubjectAltName=DNS:{CONTROL},DNS:*.{DOMAIN}\n"
+    )
+    subprocess.run(
+        ["openssl", "req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+         "-config", str(cert_config), "-out", str(ca), "-keyout", str(key)],
+        check=True, capture_output=True, timeout=15,
+    )
+    return ca, key
+
+
+def hmr_upgrade(connection, origin):
+    try:
+        connection.request("GET", "/_next/hmr?id=relay-fixture", headers={
+            "Origin": origin, "Connection": "Upgrade", "Upgrade": "websocket",
+            "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+        })
+        return connection.getresponse().status
+    finally:
+        connection.close()
+
+
+def run(directory, caddy, next_mode=None):
     install = Path(directory)
     with ExitStack() as stack:
-        app = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), ExampleApp))
-        threading.Thread(target=app.serve_forever, daemon=True).start()
-        stack.callback(app.shutdown)
+        if next_mode:
+            port = free_port()
+            env = dict(os.environ, NEXT_TELEMETRY_DISABLED="1")
+            if next_mode == "allowed":
+                env["RELAY_FIXTURE_HOST"] = PUBLIC
+            else:
+                env.pop("RELAY_FIXTURE_HOST", None)
+            app = subprocess.Popen(
+                ["npm", "run", "dev", "--", "--hostname", "127.0.0.1", "--port", str(port)],
+                cwd=NEXT, env=env, start_new_session=True,
+            )
+
+            def stop_next():
+                if app.poll() is None:
+                    os.killpg(app.pid, 15)
+                    app.wait(timeout=10)
+
+            stack.callback(stop_next)
+
+            def next_ready():
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=0.25):
+                        return True
+                except OSError:
+                    return False
+
+            wait_until(next_ready)
+        else:
+            app = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), ExampleApp))
+            threading.Thread(target=app.serve_forever, daemon=True).start()
+            stack.callback(app.shutdown)
+            port = app.server_port
         for binary in ("relay", "relay-gateway"):
             subprocess.run(
                 ["go", "build", "-trimpath", "-o", str(install / binary), f"./cmd/{binary}"],
                 cwd=ROOT, timeout=120, check=True,
             )
 
-        ca, key = install / "cert.pem", install / "key.pem"
-        cert_config = install / "openssl.cnf"
-        cert_config.write_text(
-            "[req]\nprompt=no\ndistinguished_name=subject\nx509_extensions=ext\n"
-            "[subject]\nCN=Relay Local Smoke Test\n[ext]\n"
-            "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,digitalSignature\n"
-            f"extendedKeyUsage=serverAuth\nsubjectAltName=DNS:{CONTROL},DNS:*.{DOMAIN}\n"
-        )
-        subprocess.run(
-            ["openssl", "req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-             "-config", str(cert_config), "-out", str(ca), "-keyout", str(key)],
-            check=True, capture_output=True, timeout=15,
-        )
+        ca, key = certificate(install)
         context = ssl.create_default_context(cafile=str(ca))
         credentials = json.loads(subprocess.check_output([install / "relay", "token", "--json"], timeout=5))
         registry = install / "devices.json"
@@ -179,13 +225,23 @@ def run(directory, caddy):
         flags = ["--server", base, "--ca-file", ca, "--resolve-loopback", "--json"]
         subprocess.run([install / "relay", "doctor", *flags], check=True, timeout=10)
         share = subprocess.Popen(
-            [install / "relay", "share", str(app.server_port), "--name", "portfolio", *flags],
+            [install / "relay", "share", str(port), "--name", "portfolio", *flags],
             stdout=subprocess.PIPE, text=True, env={**os.environ, "RELAY_TOKEN_FILE": str(secret), "RELAY_TOKEN": ""},
         )
         stack.callback(stop, share)
         events = queue.Queue()
         threading.Thread(target=receive_events, args=(share, events), daemon=True).start()
         address = wait_event(events, "connected")["public_url"]
+        if next_mode:
+            direct = f"http://127.0.0.1:{port}"
+            assert hmr_upgrade(http.client.HTTPConnection("127.0.0.1", port, timeout=8), direct) == 101
+            proxy_status = hmr_upgrade(HTTPSLoopback(PUBLIC, public_port, context=context, timeout=8), address)
+            expected_status = 101 if next_mode == "allowed" else 403
+            print(f"HMR direct=101, relayed={proxy_status}, expected={expected_status}", flush=True)
+            assert proxy_status == expected_status
+            if next_mode == "allowed":
+                subprocess.run(["node", "browser.mjs", "dev", direct, address], cwd=NEXT, check=True, timeout=100)
+            return
         path = "/projects/relay?view=client"
         expected = (200, f"portfolio application: {path}".encode())
         assert address == f"https://{PUBLIC}:{public_port}", address
@@ -212,6 +268,7 @@ def run(directory, caddy):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--caddy", type=Path, help="run the repository Caddyfile with this Caddy binary")
+    parser.add_argument("--next", choices=["allowed", "blocked"], help="exercise the pinned Next.js HMR fixture")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="relay-smoke-") as workdir:
-        run(workdir, args.caddy.resolve() if args.caddy else None)
+        run(workdir, args.caddy.resolve() if args.caddy else None, args.next)

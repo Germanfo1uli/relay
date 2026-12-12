@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -116,6 +117,20 @@ func (a *Agent) serve(ctx context.Context, report func(Event)) (time.Duration, b
 	if ws.Subprotocol() != protocol.Subprotocol || !validPublicURL(publicURL, a.config.Name) {
 		return 0, false, errors.New("gateway returned an invalid tunnel registration")
 	}
+	public, _ := url.Parse(publicURL) // validated with the registration
+	published := public
+	if alias := response.Header.Get(protocol.PublicAliasHeader); alias != "" {
+		aliasURL, err := parseHTTPSOrigin(alias)
+		_, suffix, _ := strings.Cut(public.Hostname(), ".")
+		if err != nil {
+			return 0, false, errors.New("gateway returned an invalid publication alias")
+		}
+		_, aliasSuffix, _ := strings.Cut(aliasURL.Hostname(), ".")
+		if aliasSuffix != suffix || aliasURL.Port() != public.Port() {
+			return 0, false, errors.New("gateway returned an invalid publication alias")
+		}
+		published = aliasURL
+	}
 	session, err := protocol.StartSession(ctx, ws, false)
 	if err != nil {
 		return 0, true, err
@@ -150,12 +165,29 @@ func (a *Agent) serve(ctx context.Context, report func(Event)) (time.Duration, b
 	}
 	defer transport.CloseIdleConnections()
 
+	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	proxy := relayhttp.Proxy(transport, func(request *httputil.ProxyRequest) {
 		request.SetURL(local)
-		request.Out.Header.Set("X-Forwarded-Host", request.In.Host)
+		request.Out.Header.Set("X-Forwarded-Host", published.Host)
 		request.Out.Header.Set("X-Forwarded-Proto", "https")
+		relayhttp.HMRRequest(logger, "agent_to_origin", request.Out)
 	})
-	public, _ := url.Parse(publicURL) // validated before the session starts
+	modify := proxy.ModifyResponse
+	proxy.ModifyResponse = func(response *http.Response) error {
+		relayhttp.HMRResult(logger, "agent_from_origin", response.Request, response.StatusCode, "")
+		return modify(response)
+	}
+	proxyError := proxy.ErrorHandler
+	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		if relayhttp.NextHMRRejected(r, err) {
+			relayhttp.HMRResult(logger, "agent_from_origin", r, 0, "next_dev_upgrade_refused")
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, "Next.js rejected the HMR upgrade. Allow this publication hostname with allowedDevOrigins.", http.StatusForbidden)
+			return
+		}
+		relayhttp.HMRResult(logger, "agent_transport", r, 0, "proxy_error")
+		proxyError(w, r, err)
+	}
 	server := &http.Server{
 		ReadHeaderTimeout:            5 * time.Second,
 		ReadTimeout:                  25 * time.Second,
@@ -171,6 +203,7 @@ func (a *Agent) serve(ctx context.Context, report func(Event)) (time.Duration, b
 			if !relayhttp.Prepare(w, r) {
 				return
 			}
+			r = relayhttp.HMRContext(r, true)
 			request, cancel := context.WithTimeout(r.Context(), relayhttp.Timeout(w, r))
 			defer cancel()
 			proxy.ServeHTTP(w, r.WithContext(request))
@@ -181,7 +214,7 @@ func (a *Agent) serve(ctx context.Context, report func(Event)) (time.Duration, b
 	defer stop()
 
 	start := time.Now()
-	report(Event{Status: "connected", PublicURL: publicURL})
+	report(Event{Status: "connected", PublicURL: published.String()})
 	err = server.Serve(relayhttp.LimitListener(session, protocol.StreamsPerTunnel))
 	_ = server.Close()
 	return time.Since(start), true, fmt.Errorf("agent session ended: %w", err)

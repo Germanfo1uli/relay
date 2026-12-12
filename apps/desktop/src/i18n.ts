@@ -2,17 +2,17 @@ import type { Language } from "./api";
 import { windowsDesktop } from "./platform";
 
 const en = {
-  workspace: "Workspace", localWorkspace: "Local workspace", home: "Home", overview: "Overview", tunnels: "Published Sites",
+  workspace: "Workspace", localWorkspace: "Local workspace", home: "Overview", overview: "Diagnostics", tunnels: "Published Sites",
   services: "Local Sites", projects: "Projects", settings: "Settings", commands: "Find a command",
   demo: "Demo Mode", exitDemo: "Exit demo", demoNotice: "Sample workspace. No tunnels are published.",
-  version: "Relay 0.5.0", gateway: "Gateway", online: "Online", offline: "Offline", unchecked: "Not checked",
+  version: "Relay 0.6.1", gateway: "Gateway", online: "Online", offline: "Offline", unchecked: "Not checked",
   connected: "Connected", connecting: "Connecting", reconnecting: "Reconnecting", stopping: "Stopping",
   stopped: "Stopped", error: "Error", newTunnel: "New tunnel", newProject: "New project", refresh: "Refresh",
   activeTunnels: "Active tunnels", detectedServices: "Detected services", sessionUptime: "Session uptime",
   activity: "Recent activity", manageTunnels: "View tunnels", viewServices: "View services",
   notices: "Notifications", appearance: "Appearance", keyboard: "Keyboard shortcuts", privacy: "Local data",
   overviewDesc: "Connection status, local applications, and recent tunnel activity.",
-  tunnelDesc: "Publish selected local services through your configured Gateway.",
+  tunnelDesc: "Manage public links and saved Live sites.",
   servicesDesc: "HTTP applications detected on this computer.",
   projectsDesc: "Group ports and saved tunnels into workspaces.",
   settingsDesc: "Configure your Gateway and desktop preferences.",
@@ -77,10 +77,10 @@ const en = {
 export type Key = keyof typeof en;
 
 const ru: Record<Key, string> = {
-  workspace: "Рабочая область", localWorkspace: "Локальное пространство", home: "Главная", overview: "Обзор", tunnels: "Опубликованные сайты",
+  workspace: "Рабочая область", localWorkspace: "Локальное пространство", home: "Обзор", overview: "Диагностика", tunnels: "Опубликованные сайты",
   services: "Локальные сайты", projects: "Проекты", settings: "Настройки", commands: "Найти команду",
   demo: "Демо-режим", exitDemo: "Выйти из демо", demoNotice: "Пример рабочей области. Туннели не опубликованы.",
-  version: "Relay 0.5.0", gateway: "Шлюз", online: "Доступен", offline: "Недоступен", unchecked: "Не проверен",
+  version: "Relay 0.6.1", gateway: "Шлюз", online: "Доступен", offline: "Недоступен", unchecked: "Не проверен",
   connected: "Подключён", connecting: "Подключение", reconnecting: "Переподключение", stopping: "Остановка",
   stopped: "Остановлен", error: "Ошибка", newTunnel: "Новый туннель", newProject: "Новый проект", refresh: "Обновить",
   activeTunnels: "Активные туннели", detectedServices: "Найденные сервисы", sessionUptime: "Время работы",
@@ -162,6 +162,9 @@ const faults: Record<string, [string, string]> = {
   certificate: ["TLS verification failed. Check the hostname, certificate and trusted CA.", "Проверка TLS не пройдена. Проверьте имя сервера, сертификат и CA."],
   unreachable: ["The Gateway did not respond. Check the address and network.", "Шлюз не ответил. Проверьте адрес и состояние сети."],
   unauthorized: ["The Gateway rejected this name or device token.", "Шлюз отклонил имя туннеля или токен."],
+  addressUnsupported: ["Relay Cloud could not assign the address you chose.", "Relay Cloud не смог назначить выбранный адрес."],
+  addressTaken: ["This site address is taken or still reserved. Choose another name.", "Адрес занят или ещё зарезервирован. Выберите другое имя."],
+  invalidAddress: ["Use 3–40 lowercase Latin letters, digits, or hyphens. The name must begin and end with a letter or digit.", "Введите 3–40 строчных латинских букв, цифр или дефисов. Начните и закончите буквой или цифрой."],
   nameInUse: ["This registered name is already connected. Relay will retry.", "Имя уже подключено. Relay повторит попытку."],
   busy: ["The Gateway is busy. Relay will retry.", "Шлюз занят. Relay повторит попытку."],
   agentMissing: ["Relay cannot find its bundled agent. Reinstall the app.", "Не найден агент в составе Relay. Переустановите приложение."],

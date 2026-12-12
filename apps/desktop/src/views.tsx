@@ -13,13 +13,16 @@ import { quickText } from "./quick-ui";
 
 type Common = { t: T; lang: Language; demo: boolean };
 
-export function SettingsPage({ t, lang, demo, initial, health, pending, failure, onSave, onCheck, onErase, onDemo, onTour, onManaged }:
-  Common & { initial: Settings; health: Health; pending: boolean; failure: string; onSave: (settings: Settings) => void; onCheck: (gateway: Gateway) => void; onErase: () => void; onDemo: () => void; onTour: () => void; onManaged: () => void }) {
+export function SettingsPage({ t, lang, demo, initial, health, pending, failure, onSave, onCheck, onErase, onDemo, onTour, onManaged, onHelp }:
+  Common & { initial: Settings; health: Health; pending: boolean; failure: string; onSave: (settings: Settings) => void; onCheck: (gateway: Gateway) => void; onErase: () => void; onDemo: () => void; onTour: () => void; onManaged: () => void; onHelp: () => void }) {
   const [settings, setSettings] = useState(initial);
   const dirty = JSON.stringify(settings) !== JSON.stringify(initial);
   const update = <Key extends keyof Settings>(key: Key, value: Settings[Key]) => setSettings((state) => ({...state, [key]: value}));
   return <>
-    <PageHeader title={t("settings")} description={t("settingsDesc")} actions={<Button tone="primary" loading={pending} onClick={() => onSave(settings)} disabled={!dirty || demo}>{t("save")}</Button>}/>
+    <PageHeader title={t("settings")} description={t("settingsDesc")} actions={<>
+      <Button onClick={onHelp}>{lang === "ru" ? "Справочник" : "Handbook"}</Button>
+      <Button tone="primary" loading={pending} onClick={() => onSave(settings)} disabled={!dirty || demo}>{t("save")}</Button>
+    </>}/>
     {failure && <Banner>{failure}</Banner>}
     <div className="settings-stack">
       <SettingsSection title={t("connection")} desc={t("connectionDesc")} icon={<RadioTower size={18}/>}>

@@ -36,14 +36,20 @@ type Hosting struct {
 	bandwidth *rate.Limiter
 }
 
+type SiteVersion struct {
+	Version     string    `json:"version"`
+	PublishedAt time.Time `json:"publishedAt"`
+}
+
 type Site struct {
-	Name     string   `json:"name"`
-	Label    string   `json:"label"`
-	URL      string   `json:"url"`
-	Version  string   `json:"version"`
-	SPA      bool     `json:"spa"`
-	Blocked  bool     `json:"blocked,omitempty"`
-	Versions []string `json:"versions"`
+	Name           string        `json:"name"`
+	Label          string        `json:"label"`
+	URL            string        `json:"url"`
+	Version        string        `json:"version"`
+	SPA            bool          `json:"spa"`
+	Blocked        bool          `json:"blocked,omitempty"`
+	Versions       []string      `json:"versions"`
+	VersionHistory []SiteVersion `json:"versionHistory,omitempty"`
 }
 
 func NewHosting(ctx context.Context, store *Store, root string, quota int64) (*Hosting, error) {
@@ -97,7 +103,9 @@ func (h *Hosting) ServePublic(w http.ResponseWriter, r *http.Request, name strin
 	query, cancelQuery := context.WithTimeout(ctx, 2*time.Second)
 	err := h.store.pool.QueryRow(query, `SELECT s.account_id, s.active_version, s.spa
 		FROM relay_hosted_sites s JOIN relay_accounts a ON a.id=s.account_id
-		WHERE s.name=$1 AND NOT s.disabled AND NOT a.disabled`, name).Scan(&account, &version, &spa)
+		WHERE s.name=$1 AND NOT s.disabled AND NOT a.disabled
+		AND COALESCE((SELECT address FROM relay_public_addresses WHERE kind='static' AND publication=s.name), s.name)=$2`,
+		name, strings.ToLower(strings.SplitN(r.Host, ".", 2)[0])).Scan(&account, &version, &spa)
 	cancelQuery()
 	if err != nil {
 		http.NotFound(w, r)
@@ -139,7 +147,10 @@ func accountDir(id int64) string { return "a" + strconv.FormatInt(id, 10) }
 func (h *Hosting) control(ctx context.Context, w http.ResponseWriter, r *http.Request, path string, account int64, public func(string) string) {
 	if path == "sites" && r.Method == http.MethodGet {
 		rows, err := h.store.pool.Query(ctx, `SELECT s.name, s.label, s.active_version, s.spa, s.disabled,
-			ARRAY(SELECT v.version FROM relay_hosted_versions v WHERE v.site=s.name ORDER BY v.created_at DESC,v.version)
+			ARRAY(SELECT v.version FROM relay_hosted_versions v WHERE v.site=s.name ORDER BY v.created_at DESC,v.version),
+			(SELECT COALESCE(jsonb_agg(jsonb_build_object('version',v.version,'publishedAt',v.created_at)
+			  ORDER BY v.created_at DESC,v.version),'[]'::jsonb) FROM relay_hosted_versions v WHERE v.site=s.name),
+			COALESCE((SELECT address FROM relay_public_addresses WHERE kind='static' AND publication=s.name),s.name)
 			FROM relay_hosted_sites s WHERE s.account_id=$1 ORDER BY s.name`, account)
 		if err != nil {
 			fail(w, 503, "hosting_unavailable")
@@ -149,11 +160,12 @@ func (h *Hosting) control(ctx context.Context, w http.ResponseWriter, r *http.Re
 		sites := []Site{}
 		for rows.Next() {
 			var s Site
-			if err := rows.Scan(&s.Name, &s.Label, &s.Version, &s.SPA, &s.Blocked, &s.Versions); err != nil {
+			var address string
+			if err := rows.Scan(&s.Name, &s.Label, &s.Version, &s.SPA, &s.Blocked, &s.Versions, &s.VersionHistory, &address); err != nil {
 				fail(w, 503, "hosting_unavailable")
 				return
 			}
-			s.URL = public(s.Name)
+			s.URL = public(address)
 			sites = append(sites, s)
 		}
 		if rows.Err() != nil {
@@ -229,6 +241,11 @@ func (h *Hosting) upload(w http.ResponseWriter, r *http.Request, account int64, 
 	}
 	spa := spaHeader == "true"
 	label := r.Header.Get("X-Relay-Site")
+	address := strings.ToLower(r.Header.Get("X-Relay-Address"))
+	if address != "" && (!create || !ValidAddress(address)) {
+		fail(w, 400, "invalid_address")
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
 	defer cancel()
 	if create {
@@ -290,25 +307,54 @@ func (h *Hosting) upload(w http.ResponseWriter, r *http.Request, account int64, 
 	}
 	digest, err := statichost.Snapshot(ctx, h.root, accountDir(account), name, http.MaxBytesReader(w, r.Body, statichost.MaxArchive))
 	if err != nil {
-		fail(w, 400, "invalid_archive")
+		var issue *statichost.AssetError
+		switch {
+		case errors.As(err, &issue):
+			reply(w, 400, map[string]any{"error": "invalid_archive", "detail": issue})
+		case errors.Is(err, statichost.ErrArchive):
+			reply(w, 400, map[string]any{"error": "invalid_archive", "detail": &statichost.AssetError{
+				Code: "invalid_archive", Stage: "server_validation", Action: "retry",
+			}})
+		default:
+			fail(w, 503, "hosting_unavailable")
+		}
 		return
 	}
-	if err := h.activate(ctx, account, name, label, digest, spa, create); err != nil {
+	if err := h.activate(ctx, account, name, label, digest, address, spa, create); err != nil {
+		if errors.Is(err, ErrAddressTaken) {
+			_ = os.RemoveAll(filepath.Join(h.root, accountDir(account), name, digest))
+			fail(w, 409, "address_taken")
+			return
+		}
 		// A commit can reach PostgreSQL even if the client loses its connection.
 		// Cleanup consults committed state before removing any files.
 		fail(w, 503, "hosting_unavailable")
 		return
 	}
-	reply(w, 201, Site{Name: name, Label: label, URL: public(name), Version: digest, SPA: spa})
+	if actual, err := h.store.AddressFor(ctx, StaticAddress, name); err == nil {
+		address = actual
+	}
+	if address == "" {
+		address = name
+	}
+	reply(w, 201, Site{Name: name, Label: label, URL: public(address), Version: digest, SPA: spa})
 }
 
-func (h *Hosting) activate(ctx context.Context, account int64, name, label, digest string, spa, create bool) error {
+func (h *Hosting) activate(ctx context.Context, account int64, name, label, digest, address string, spa, create bool) error {
 	tx, err := h.store.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
 	if create {
+		if address != "" {
+			if err := lockAddresses(ctx, tx); err != nil {
+				return err
+			}
+			if err := reserveAddress(ctx, tx, StaticAddress, name, address); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(ctx, `INSERT INTO relay_hosted_sites(name,account_id,label,active_version,spa)
 			VALUES($1,$2,$3,$4,$5)`, name, account, label, digest, spa); err != nil {
 			return err
@@ -347,12 +393,26 @@ func (h *Hosting) activate(ctx context.Context, account int64, name, label, dige
 }
 
 func (h *Hosting) remove(ctx context.Context, account int64, name string) error {
-	tag, err := h.store.pool.Exec(ctx, `DELETE FROM relay_hosted_sites WHERE account_id=$1 AND name=$2`, account, name)
+	tx, err := h.store.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockAddresses(ctx, tx); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM relay_hosted_sites WHERE account_id=$1 AND name=$2`, account, name)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() != 1 {
 		return ErrMissing
+	}
+	if err := releaseAddress(ctx, tx, StaticAddress, name); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
 	}
 	return os.RemoveAll(filepath.Join(h.root, accountDir(account), name))
 }

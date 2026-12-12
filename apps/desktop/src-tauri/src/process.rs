@@ -70,13 +70,18 @@ fn launch(handshake: &impl Serialize) -> Result<Launched> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+    let stderr = if std::env::var("RELAY_HMR_TRACE").as_deref() == Ok("true") {
+        Stdio::inherit()
+    } else {
+        Stdio::null()
+    };
     let mut child = command
         .arg("__desktop")
         .env_remove("RELAY_TOKEN")
         .env_remove("RELAY_TOKEN_FILE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(stderr)
         .spawn()
         .map_err(|_| "agentSpawn")?;
     let (Some(mut input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
@@ -186,20 +191,25 @@ pub fn managed(
     token: &str,
     name: &str,
 ) -> Result<ManagedReply> {
-    let event: ManagedEvent = single_frame(&Handshake {
-        version: 1,
-        action,
-        server: &gateway.server,
-        ca_file: &gateway.ca_file,
-        resolve_loopback: gateway.resolve_loopback,
-        name,
-        token,
-        port: 0,
-        cloudflared: "",
-    })?;
+    managed_address(gateway, action, token, name, "")
+}
+
+pub fn managed_address(
+    gateway: &Gateway,
+    action: &'static str,
+    token: &str,
+    name: &str,
+    address: &str,
+) -> Result<ManagedReply> {
+    let mut handshake = hosting_handshake(gateway, action, token, name);
+    handshake.address = address;
+    let event: ManagedEvent = single_frame(&handshake)?;
     event.managed.ok_or(match event.code.as_deref() {
         Some("managedUnauthorized") => "managedUnauthorized",
         Some("managedNotEnabled") => "managedNotEnabled",
+        Some("addressUnsupported") => "addressUnsupported",
+        Some("addressTaken") => "addressTaken",
+        Some("invalidAddress") => "invalidAddress",
         Some("unreachable") => "unreachable",
         Some("busy") => "busy",
         _ => "managedUnavailable",
@@ -258,9 +268,12 @@ struct HostingHandshake<'a> {
     base: Handshake<'a>,
     folder: &'a str,
     label: &'a str,
+    address: &'a str,
+    kind: &'a str,
     static_version: &'a str,
     plan_digest: &'a str,
     spa: bool,
+    report_progress: bool,
 }
 
 fn hosting_handshake<'a>(
@@ -283,9 +296,12 @@ fn hosting_handshake<'a>(
         },
         folder: "",
         label: "",
+        address: "",
+        kind: "",
         static_version: "",
         plan_digest: "",
         spa: false,
+        report_progress: false,
     }
 }
 
@@ -296,6 +312,11 @@ pub struct HostingInput {
     name: String,
     folder: String,
     label: String,
+    pub address: String,
+    report_progress: bool,
+    pub plan_digest: String,
+    pub build_consent: bool,
+    kind: String,
     version: String,
     spa: bool,
 }
@@ -305,10 +326,28 @@ struct HostingReply {
     #[serde(default)]
     result: serde_json::Value,
     code: Option<String>,
+    detail: Option<serde_json::Value>,
+    progress: Option<serde_json::Value>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum HostingError {
+    Code(&'static str),
+    Asset(serde_json::Value),
+}
+
+impl From<&'static str> for HostingError {
+    fn from(code: &'static str) -> Self {
+        Self::Code(code)
+    }
 }
 
 fn read_hosting(handshake: &HostingHandshake<'_>) -> Result<serde_json::Value> {
-    let reply: HostingReply = single_frame(handshake)?;
+    hosting_result(single_frame(handshake)?)
+}
+
+fn hosting_result(reply: HostingReply) -> Result<serde_json::Value> {
     match reply.code.as_deref() {
         None => Ok(reply.result),
         Some("managedUnauthorized") => Err("managedUnauthorized"),
@@ -316,7 +355,16 @@ fn read_hosting(handshake: &HostingHandshake<'_>) -> Result<serde_json::Value> {
         Some("hostingNotFound") => Err("hostingNotFound"),
         Some("hostingBusy") => Err("hostingBusy"),
         Some("invalidBuild") => Err("invalidBuild"),
+        Some("addressUnsupported") => Err("addressUnsupported"),
+        Some("addressTaken") => Err("addressTaken"),
+        Some("invalidAddress") => Err("invalidAddress"),
         Some("previewProject") => Err("previewProject"),
+        Some("previewFailed") => Err("previewFailed"),
+        Some("previewChanged") => Err("previewChanged"),
+        Some("buildToolMissing") => Err("buildToolMissing"),
+        Some("buildInstallFailed") => Err("buildInstallFailed"),
+        Some("staticBuildFailed") => Err("staticBuildFailed"),
+        Some("nextNeedsServer") => Err("nextNeedsServer"),
         Some("unreachable") => Err("unreachable"),
         _ => Err("hostingUnavailable"),
     }
@@ -326,21 +374,84 @@ pub fn static_action(
     gateway: &Gateway,
     token: &str,
     input: &HostingInput,
-) -> Result<serde_json::Value> {
+    report: impl Fn(serde_json::Value),
+) -> std::result::Result<serde_json::Value, HostingError> {
     let action = match input.action.as_str() {
         "list" => "static-list",
         "create" => "static-create",
         "update" => "static-update",
         "activate" => "static-activate",
         "delete" => "static-delete",
-        _ => return Err("invalidConfiguration"),
+        "address-check" => "address-check",
+        "address-change" => "address-change",
+        _ => return Err("invalidConfiguration".into()),
     };
     let mut handshake = hosting_handshake(gateway, action, token, &input.name);
     handshake.folder = &input.folder;
     handshake.label = &input.label;
+    handshake.address = &input.address;
+    handshake.kind = &input.kind;
     handshake.static_version = &input.version;
     handshake.spa = input.spa;
-    read_hosting(&handshake)
+    handshake.report_progress = input.report_progress;
+    handshake.plan_digest = &input.plan_digest;
+    if !input.report_progress {
+        return read_hosting_detail(&handshake);
+    }
+    let Launched {
+        child,
+        input,
+        output,
+    } = launch(&handshake)?;
+    drop(input);
+    let mut reader = BufReader::new(output);
+    let result = loop {
+        let Some(mut reply) = next_frame::<HostingReply>(&mut reader) else {
+            break Err("agentProtocol".into());
+        };
+        if let Some(progress) = reply.progress.take() {
+            report(progress);
+        } else {
+            break hosting_detail(reply);
+        }
+    };
+    drop(reader);
+    let _ = child.lock().map_err(|_| "agentProtocol")?.wait();
+    result
+}
+
+pub fn change_tunnel_address(
+    gateway: &Gateway,
+    token: &str,
+    name: &str,
+    address: &str,
+) -> Result<()> {
+    let mut handshake = hosting_handshake(gateway, "address-change", token, name);
+    handshake.kind = "tunnels";
+    handshake.address = address;
+    read_hosting(&handshake).map(|_| ())
+}
+
+pub fn inspect_hosting(folder: &str) -> std::result::Result<serde_json::Value, HostingError> {
+    let gateway = Gateway::default();
+    let mut handshake = hosting_handshake(&gateway, "hosting-inspect", "", "");
+    handshake.folder = folder;
+    read_hosting_detail(&handshake)
+}
+
+fn read_hosting_detail(
+    handshake: &HostingHandshake<'_>,
+) -> std::result::Result<serde_json::Value, HostingError> {
+    hosting_detail(single_frame(handshake)?)
+}
+
+fn hosting_detail(mut reply: HostingReply) -> std::result::Result<serde_json::Value, HostingError> {
+    if reply.code.as_deref() == Some("invalidBuild") {
+        if let Some(detail) = reply.detail.take() {
+            return Err(HostingError::Asset(detail));
+        }
+    }
+    hosting_result(reply).map_err(Into::into)
 }
 
 pub fn preview_plan(folder: &str) -> Result<serde_json::Value> {

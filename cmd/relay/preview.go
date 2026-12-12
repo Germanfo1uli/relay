@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -28,27 +27,9 @@ type previewPlan struct {
 }
 
 func planPreview(dir string) (previewPlan, error) {
-	absolute, err := filepath.Abs(dir)
+	absolute, info, data, err := readProject(dir)
 	if err != nil {
 		return previewPlan{}, err
-	}
-	pkg, err := os.Open(filepath.Join(absolute, "package.json"))
-	if err != nil {
-		return previewPlan{}, err
-	}
-	defer pkg.Close()
-	data, err := io.ReadAll(io.LimitReader(pkg, 256<<10))
-	if err != nil {
-		return previewPlan{}, err
-	}
-	var info struct {
-		PackageManager  string
-		Scripts         map[string]string
-		Dependencies    map[string]string
-		DevDependencies map[string]string
-	}
-	if err := json.Unmarshal(data, &info); err != nil {
-		return previewPlan{}, errors.New("invalid or oversized package.json")
 	}
 	if info.Scripts["build"] == "" {
 		return previewPlan{}, errors.New("package.json has no build script")
@@ -74,28 +55,9 @@ func planPreview(dir string) (previewPlan, error) {
 	default:
 		return previewPlan{}, errors.New("Optimized Preview currently supports Next.js and static Vite")
 	}
-	if info.PackageManager != "" {
-		plan.Manager = strings.SplitN(info.PackageManager, "@", 2)[0]
-	} else {
-		locks := []struct{ file, manager string }{
-			{"package-lock.json", "npm"}, {"pnpm-lock.yaml", "pnpm"}, {"yarn.lock", "yarn"}, {"bun.lock", "bun"}, {"bun.lockb", "bun"},
-		}
-		for _, lock := range locks {
-			if _, err := os.Stat(filepath.Join(absolute, lock.file)); err == nil {
-				if plan.Manager != "" && plan.Manager != lock.manager {
-					return previewPlan{}, errors.New("multiple package managers detected; specify packageManager in package.json")
-				}
-				plan.Manager = lock.manager
-			}
-		}
-		if plan.Manager == "" {
-			plan.Manager = "npm"
-		}
-	}
-	switch plan.Manager {
-	case "npm", "pnpm", "yarn", "bun":
-	default:
-		return previewPlan{}, errors.New("unsupported package manager")
+	plan.Manager, err = packageManager(absolute, info.PackageManager)
+	if err != nil {
+		return previewPlan{}, err
 	}
 	plan.Digest = fmt.Sprintf("%x", sha256.Sum256(append(data, []byte("\x00"+plan.Manager+"\x00"+absolute)...)))
 	return plan, nil
@@ -133,11 +95,6 @@ func previewCLI(ctx context.Context, args []string) error {
 }
 
 func runPreview(ctx context.Context, plan previewPlan, port int, logs io.Writer, report func(string, int)) error {
-	if _, err := os.Stat(filepath.Join(plan.Directory, "node_modules")); err != nil {
-		if _, pnpErr := os.Stat(filepath.Join(plan.Directory, ".pnp.cjs")); pnpErr != nil {
-			return errors.New("project dependencies are missing; install them with the selected package manager")
-		}
-	}
 	if port != 0 && (port < 1024 || port > 65535) {
 		return errors.New("preview port must be 0 or between 1024 and 65535")
 	}
@@ -148,7 +105,23 @@ func runPreview(ctx context.Context, plan previewPlan, port int, logs io.Writer,
 	report("building", 0)
 	build, stopBuild := context.WithTimeout(ctx, 15*time.Minute)
 	defer stopBuild()
-	if err := previewProcess(build, logs, plan.Directory, manager, "run", "build"); err != nil {
+	directory := plan.Directory
+	if plan.Framework == "next" {
+		workDir, cleanup, err := stageNextProject(build, directory)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		directory = workDir
+		if err := installNextDependencies(build, logs, directory, manager, plan.Manager); err != nil {
+			return err
+		}
+	} else if _, err := os.Stat(filepath.Join(directory, "node_modules")); err != nil {
+		if _, pnpErr := os.Stat(filepath.Join(directory, ".pnp.cjs")); pnpErr != nil {
+			return errors.New("project dependencies are missing; install them with the selected package manager")
+		}
+	}
+	if err := previewProcess(build, logs, directory, manager, "run", "build"); err != nil {
 		return fmt.Errorf("build failed: %w", err)
 	}
 	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
@@ -169,7 +142,7 @@ func runPreview(ctx context.Context, plan previewPlan, port int, logs io.Writer,
 		defer stopReady()
 		report("starting", 0)
 		go waitPreview(ready, address, report)
-		return previewProcess(ctx, logs, plan.Directory, manager, start...)
+		return previewProcess(ctx, logs, directory, manager, start...)
 	}
 	root, err := os.OpenRoot(filepath.Join(plan.Directory, "dist"))
 	if err != nil {
@@ -224,6 +197,7 @@ func previewProcess(ctx context.Context, logs io.Writer, dir, executable string,
 		return err
 	}
 	process.Dir = dir
+	process.Env = append(os.Environ(), "NEXT_TELEMETRY_DISABLED=1")
 	process.Stdout, process.Stderr = logs, logs
 	process.WaitDelay = 4 * time.Second
 	return runPreviewProcess(ctx, process)

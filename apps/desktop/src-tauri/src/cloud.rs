@@ -10,18 +10,25 @@ use zeroize::Zeroizing;
 pub(crate) const SESSION: &str = "@managed-session";
 static ALLOCATE: Mutex<()> = Mutex::new(());
 
+fn default_gateway() -> Result<crate::model::Gateway> {
+    #[cfg(all(target_os = "macos", feature = "qa-capture"))]
+    if let Some(gateway) = crate::qa_capture::hosting_gateway() {
+        return Ok(gateway);
+    }
+    Ok(crate::model::Gateway {
+        server: option_env!("RELAY_CLOUD_URL")
+            .ok_or("managedNotEnabled")?
+            .into(),
+        ..Default::default()
+    })
+}
+
 #[tauri::command]
 pub async fn managed_sign_in(app: AppHandle, default_cloud: Option<bool>) -> Result<bool> {
     let settings = app.state::<Desktop>().lock()?.store.settings()?;
     let original = settings.gateway.clone();
     let gateway = if default_cloud == Some(true) {
-        crate::model::Gateway {
-            server: option_env!("RELAY_CLOUD_URL")
-                .ok_or("managedNotEnabled")?
-                .into(),
-            ..Default::default()
-        }
-        .validated()?
+        default_gateway()?.validated()?
     } else {
         original.clone().validated()?
     };
@@ -70,19 +77,26 @@ pub async fn managed_sign_in(app: AppHandle, default_cloud: Option<bool>) -> Res
 }
 
 #[tauri::command]
-pub async fn managed_publish(app: AppHandle, port: u16, consent: bool) -> Result<i64> {
+pub async fn managed_publish(
+    app: AppHandle,
+    port: u16,
+    consent: bool,
+    address: Option<String>,
+) -> Result<i64> {
     if !consent {
         return Err("consentRequired");
     }
     if port == 0 {
         return Err("invalidTunnel");
     }
-    tauri::async_runtime::spawn_blocking(move || publish(&app, port))
-        .await
-        .map_err(|_| "managedUnavailable")?
+    tauri::async_runtime::spawn_blocking(move || {
+        publish(&app, port, address.as_deref().unwrap_or_default())
+    })
+    .await
+    .map_err(|_| "managedUnavailable")?
 }
 
-fn publish(app: &AppHandle, port: u16) -> Result<i64> {
+fn publish(app: &AppHandle, port: u16, address: &str) -> Result<i64> {
     let _operation = ALLOCATE.lock().map_err(|_| "managedUnavailable")?;
     let state = app.state::<Desktop>();
     let (gateway, existing) = {
@@ -99,19 +113,28 @@ fn publish(app: &AppHandle, port: u16) -> Result<i64> {
             .find(|(row, credential)| {
                 *credential && row.port == port && row.name.starts_with(&name)
             })
-            .map(|(row, _)| row.id);
+            .map(|(row, _)| row);
         (settings.gateway.validated()?, existing)
     };
-    if let Some(id) = existing {
-        start(app, id)?;
-        return Ok(id);
+    if let Some(tunnel) = existing {
+        if !address.is_empty() {
+            let session =
+                secrets::read(&gateway.server, SESSION).map_err(|_| "managedUnauthorized")?;
+            process::change_tunnel_address(&gateway, &session, &tunnel.name, address)?;
+        }
+        // The gateway reconnects active agents when their address changes.
+        if !state.lock()?.active(tunnel.id) {
+            start(app, tunnel.id)?;
+        }
+        return Ok(tunnel.id);
     }
     let session = secrets::read(&gateway.server, SESSION).map_err(|_| "managedUnauthorized")?;
-    let reply = process::managed(
+    let reply = process::managed_address(
         &gateway,
         "cloud-allocate",
         &session,
         &format!("site-{port}"),
+        address,
     )?;
     let name = reply.name.ok_or("managedUnavailable")?;
     let token = Zeroizing::new(reply.token.ok_or("managedUnavailable")?);

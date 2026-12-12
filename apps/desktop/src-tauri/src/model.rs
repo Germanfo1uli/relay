@@ -62,7 +62,7 @@ impl Default for Settings {
             gateway: Gateway::default(),
             managed_gateway: false,
             theme: "dark".into(),
-            language: "en".into(),
+            language: "ru".into(),
             palette_key: "k".into(),
             keep_running: true,
             notifications: true,
@@ -214,7 +214,12 @@ pub fn valid_label(value: &str) -> bool {
         && value.bytes().all(|byte| edge(byte) || byte == b'-')
 }
 
+#[cfg(test)]
 pub fn public_link(value: &str, name: &str) -> bool {
+    publication_link(value, name, false)
+}
+
+pub fn publication_link(value: &str, name: &str, managed: bool) -> bool {
     Url::parse(value).is_ok_and(|url| {
         url.scheme() == "https"
             && url.username().is_empty()
@@ -225,7 +230,7 @@ pub fn public_link(value: &str, name: &str) -> bool {
             && url
                 .domain()
                 .and_then(|host| host.split_once('.'))
-                .is_some_and(|(first, suffix)| first == name && suffix.contains('.'))
+                .is_some_and(|(first, suffix)| suffix.contains('.') && (first == name || managed))
     })
 }
 

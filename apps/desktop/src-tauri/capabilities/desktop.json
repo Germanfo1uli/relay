@@ -33,6 +33,7 @@
     "allow-managed-publish",
     "allow-hosting-action",
     "allow-hosting-folder",
+    "allow-hosting-prepare",
     "allow-hosting-link",
     "allow-preview-plan",
     "allow-preview-run",

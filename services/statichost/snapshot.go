@@ -25,6 +25,8 @@ const (
 	UploadReserve = 224 << 20
 )
 
+var errSecret = errors.New("private key marker")
+
 var ErrArchive = errors.New("invalid or oversized static-site ZIP")
 
 func Snapshot(ctx context.Context, storage, account, site string, source io.Reader) (string, error) {
@@ -60,7 +62,8 @@ func Snapshot(ctx context.Context, storage, account, site string, source io.Read
 	}
 	var total uint64
 	seen := make(map[string]bool)
-	dirs := make(map[string]bool)
+	regular := make(map[string]bool)
+	dirs := make(map[string]string)
 	files := 0
 	for _, entry := range archive.File {
 		if err := ctx.Err(); err != nil {
@@ -68,18 +71,35 @@ func Snapshot(ctx context.Context, storage, account, site string, source io.Read
 		}
 		name := strings.TrimSuffix(entry.Name, "/")
 		fold := strings.ToLower(name)
-		if !safeName(name, entry.FileInfo().IsDir()) || seen[fold] {
-			return "", ErrArchive
+		if !safeName(name, entry.FileInfo().IsDir()) {
+			return "", assetError("server_validation", name, "unsupported_asset", "", "check_file")
+		}
+		if seen[fold] {
+			return "", assetError("server_validation", name, "path_conflict", "", "check_file")
 		}
 		seen[fold] = true
 		parent := name
 		if !entry.FileInfo().IsDir() {
 			files++
+			regular[fold] = true
 			parent = path.Dir(name)
 		}
-		for parent != "." && !dirs[parent] {
-			dirs[parent] = true
+		for parent != "." {
+			key := strings.ToLower(parent)
+			if regular[key] {
+				return "", assetError("server_validation", name, "path_conflict", "", "check_file")
+			}
+			if known, ok := dirs[key]; ok {
+				if known != parent {
+					return "", assetError("server_validation", name, "path_conflict", "", "check_file")
+				}
+				break
+			}
+			dirs[key] = parent
 			parent = path.Dir(parent)
+		}
+		if !entry.FileInfo().IsDir() && dirs[fold] != "" {
+			return "", assetError("server_validation", name, "path_conflict", "", "check_file")
 		}
 		if files+len(dirs) > maxEntries {
 			return "", ErrArchive
@@ -95,8 +115,11 @@ func Snapshot(ctx context.Context, storage, account, site string, source io.Read
 			continue
 		}
 		size := entry.UncompressedSize64
-		if !entry.Mode().IsRegular() || size > maxEntry || total+size > maxExpanded {
-			return "", ErrArchive
+		if !entry.Mode().IsRegular() {
+			return "", assetError("server_validation", name, "unsupported_asset", "", "check_file")
+		}
+		if size > maxEntry || total+size > maxExpanded {
+			return "", assetError("server_validation", name, "size_limit", "", "reduce_output")
 		}
 		total += size
 		if err := writeEntry(entry, target); err != nil {
@@ -105,7 +128,7 @@ func Snapshot(ctx context.Context, storage, account, site string, source io.Read
 	}
 	index, err := os.Stat(filepath.Join(payload, "index.html"))
 	if err != nil || !index.Mode().IsRegular() || index.Size() == 0 {
-		return "", errors.New("static build must contain index.html at the ZIP root")
+		return "", assetError("server_validation", "index.html", "missing_index", "", "choose_output")
 	}
 	version := hex.EncodeToString(hash.Sum(nil))
 	destination := filepath.Join(parent, version)
@@ -126,44 +149,28 @@ func writeEntry(entry *zip.File, target string) error {
 		return ErrArchive
 	}
 	defer src.Close()
-	dst, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	dst, err := os.OpenFile(target, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
 	}
+	defer dst.Close()
 	n, copyErr := io.Copy(&screenedWriter{dst: dst}, io.LimitReader(src, int64(entry.UncompressedSize64)+1))
-	if closeErr := dst.Close(); closeErr != nil {
-		return closeErr
+	if errors.Is(copyErr, errSecret) {
+		return assetError("server_validation", entry.Name, "secret_file", "", "check_file")
 	}
 	if copyErr != nil || uint64(n) != entry.UncompressedSize64 {
-		return ErrArchive
+		return assetError("server_validation", entry.Name, "invalid_archive", "", "retry")
 	}
-	return nil
-}
-
-func safeName(name string, directory bool) bool {
-	if !fs.ValidPath(name) || name == "." || len(name) > 1024 || strings.Count(name, "/") >= 12 || strings.ContainsAny(name, "\\:\x00") {
-		return false
-	}
-	for _, part := range strings.Split(strings.ToLower(name), "/") {
-		if strings.HasPrefix(part, ".") || part == "node_modules" || strings.HasPrefix(part, "id_rsa") || strings.HasPrefix(part, "id_ed25519") || strings.HasPrefix(part, "credentials.") {
-			return false
+	kind, _ := assetMIME(entry.Name)
+	if kind == "image/png" {
+		if _, err := dst.Seek(0, io.SeekStart); err != nil {
+			return err
 		}
-		for _, character := range part {
-			if character < ' ' || character == 127 {
-				return false
-			}
+		if !validatePNG(dst) {
+			return assetError("server_validation", entry.Name, "invalid_image", kind, "check_file")
 		}
 	}
-	if directory {
-		return true
-	}
-	switch strings.ToLower(path.Ext(name)) {
-	case ".html", ".htm", ".css", ".js", ".mjs", ".json", ".webmanifest", ".xml", ".txt",
-		".svg", ".png", ".jpeg", ".jpg", ".gif", ".webp", ".avif", ".ico",
-		".woff", ".woff2", ".ttf", ".otf", ".wasm", ".mp4", ".webm", ".mp3", ".ogg", ".pdf":
-		return true
-	}
-	return false
+	return dst.Close()
 }
 
 // The allowlist rejects secret file formats. Also detect common key blocks
@@ -181,7 +188,7 @@ func (s *screenedWriter) Write(data []byte) (int, error) {
 	n += copy(boundary[n:], data[:min(len(data), 64)])
 	for _, marker := range markers {
 		if bytes.Contains(data, marker) || bytes.Contains(boundary[:n], marker) {
-			return 0, ErrArchive
+			return 0, errSecret
 		}
 	}
 	if len(data) >= len(s.tail) {

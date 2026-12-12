@@ -1,3 +1,4 @@
+import { WebsiteThumbnail } from "./hosting-dashboard";
 import { useState } from "react";
 import type { MouseEvent, KeyboardEvent, PointerEvent } from "react";
 import {
@@ -21,9 +22,9 @@ export type TunnelActions = {
 
 type Common = { t: T; lang: Language; demo: boolean };
 
-export function TunnelsPage({ t, lang, demo, rows, projects, projectId, onProject, selectedId, onSelect, actions }:
+export function TunnelsPage({ t, lang, demo, rows, projects, projectId, onProject, selectedId, onSelect, actions, onNewPublication, lead }:
   Common & { rows: Tunnel[]; projects: Project[]; projectId: number | null; onProject: (id: number | null) => void;
-    selectedId: number | null; onSelect: (id: number) => void; actions: TunnelActions }) {
+    selectedId: number | null; onSelect: (id: number) => void; actions: TunnelActions; onNewPublication?: () => void; lead?: React.ReactNode }) {
   const d = design(lang);
   const [query, setQuery] = useState("");
   const [onlyActive, setOnlyActive] = useState(false);
@@ -39,7 +40,9 @@ export function TunnelsPage({ t, lang, demo, rows, projects, projectId, onProjec
   ].map((group) => ({ ...group, items: visible.filter((row) => row.projectId === group.id) })).filter((group) => group.items.length);
   return <>
     <PageHeader title={t("tunnels")} description={t("tunnelDesc")} actions={
-      <Button tone="primary" icon={Plus} onClick={() => actions.onNew(undefined, projectId ?? undefined)} disabled={demo}>{t("newTunnel")}</Button>}/>
+      <Button tone="primary" icon={Plus} onClick={onNewPublication ?? (() => actions.onNew(undefined, projectId ?? undefined))} disabled={demo}>
+        {onNewPublication ? lang === "ru" ? "Новая публикация" : "New publication" : t("newTunnel")}</Button>}/>
+    {lead}
     <div className="work-tools">
       <label className="search-field"><Search size={15}/><input aria-label={t("filterTunnels")} placeholder={t("filterTunnels")} value={query} onChange={(event) => setQuery(event.target.value)}/></label>
       <div className="view-filters">
@@ -70,7 +73,7 @@ function TunnelRow({ t, lang, demo, tunnel, selected, onSelect, actions }:
   const url = tunnel.status.publicUrl;
   return <div className={`tunnel-row ${selected ? "selected" : ""} ${phase}`} onContextMenu={(event) => actions.onMenu(event, tunnel)}>
     <button className="route-main" aria-pressed={selected} onClick={onSelect}>
-      <span className="service-tile"><Link2 size={17} strokeWidth={1.75}/></span>
+      <WebsiteThumbnail tone="live"><Link2 size={17} strokeWidth={1.75}/></WebsiteThumbnail>
       <span className="route-label"><strong>{tunnel.label}</strong><span className="route-inline mono">
         <span>localhost:{tunnel.port}</span><ArrowRight size={12}/><span className={url ? "routed" : "route-pending"} title={url ?? tunnel.name}>{url ? getHost(url) : tunnel.name}</span>
       </span></span>
@@ -133,9 +136,9 @@ function TechIcon({ service }: { service: Service }) {
   return <Terminal size={17}/>;
 }
 
-export function ServicesPage({ t, lang, demo, services, pending, failure, scanEnabled, onRefresh, actions, quickPort, activePorts, lead, tail }:
+export function ServicesPage({ t, lang, demo, services, pending, failure, scanEnabled, onRefresh, actions, quickPort, spotlightPort, activePorts, lead, tail }:
   Common & { services: Service[]; pending: boolean; failure: string; scanEnabled: boolean; onRefresh: () => void; actions: TunnelActions;
-    quickPort?: number; activePorts: number[]; lead?: React.ReactNode; tail?: React.ReactNode }) {
+    quickPort?: number; spotlightPort?: number; activePorts: number[]; lead?: React.ReactNode; tail?: React.ReactNode }) {
   const d = design(lang);
   const [query, setQuery] = useState("");
   const term = query.trim().toLocaleLowerCase(lang);
@@ -154,14 +157,15 @@ export function ServicesPage({ t, lang, demo, services, pending, failure, scanEn
     {pending && !services.length ? <div className="skeleton-list" aria-busy>{[1, 2, 3].map((item) => <div className="skeleton" key={item}/>)}</div>
       : rows.length ? <div role="list" className="service-list">{rows.map((service) =>
         <div role="listitem" className="discovered-service" key={service.port}>
-          <div className={`service-tile tech ${service.hint ?? ""}`}><TechIcon service={service}/></div>
+          <WebsiteThumbnail tone="preview"><TechIcon service={service}/></WebsiteThumbnail>
           <div className="discovered-identity"><strong>{service.framework ?? service.process ?? "HTTP"}</strong>
             <small>{service.process} · <span className="mono">PID {service.pid}</span>
               {service.hint === "heuristic" && <span className="estimate">{t("frameworkGuess")}</span>}</small></div>
           <code>127.0.0.1:{service.port}</code>
           <span className="service-state"><Badge state="online">{d.reachable}</Badge></span>
           <IconButton icon={ArrowUpRight} label={d.browseLocal} onClick={() => actions.onLocal(service.port)} disabled={demo}/>
-          <Button className={quickPort === service.port ? "quick-focus" : ""} tone={quickPort === service.port ? "primary" : "ghost"}
+          <Button className={spotlightPort === service.port ? "hosting-spotlight" : quickPort === service.port ? "quick-focus" : ""}
+            tone={quickPort === service.port || spotlightPort === service.port ? "primary" : "ghost"}
             icon={Plus} onClick={() => actions.onNew(service.port)} disabled={demo || activePorts.includes(service.port)}>{t("publish")}</Button>
         </div>,
       )}</div> : <div className="lined-empty"><Empty icon={Terminal} title={term ? t("noMatches") : t(scanEnabled ? "noServices" : "noScan")}

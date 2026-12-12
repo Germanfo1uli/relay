@@ -66,3 +66,14 @@ CREATE TABLE IF NOT EXISTS relay_hosted_versions (
 );
 
 ALTER TABLE relay_hosted_sites ADD COLUMN IF NOT EXISTS disabled boolean NOT NULL DEFAULT false;
+
+CREATE TABLE IF NOT EXISTS relay_public_addresses (
+    address text PRIMARY KEY,
+    kind text NOT NULL CHECK (kind IN ('live','static')),
+    publication text,
+    reserved_until timestamptz,
+    CHECK ((publication IS NULL) <> (reserved_until IS NULL))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS relay_public_addresses_publication
+    ON relay_public_addresses(kind, publication) WHERE publication IS NOT NULL;

@@ -198,7 +198,7 @@ type Allocation struct {
 	Password string `json:"password,omitempty"`
 }
 
-func (s *Store) Allocate(ctx context.Context, account int64, prefix, mode string, ttl time.Duration) (Allocation, error) {
+func (s *Store) Allocate(ctx context.Context, account int64, prefix, mode string, ttl time.Duration, address string) (Allocation, error) {
 	token, _, err := protocol.NewToken()
 	if err != nil {
 		return Allocation{}, err
@@ -224,6 +224,9 @@ func (s *Store) Allocate(ctx context.Context, account int64, prefix, mode string
 		return Allocation{}, err
 	}
 	defer tx.Rollback(ctx)
+	if err := lockAddresses(ctx, tx); err != nil {
+		return Allocation{}, err
+	}
 	var id int64
 	if err := tx.QueryRow(ctx, "SELECT id FROM relay_accounts WHERE id=$1 AND NOT disabled FOR UPDATE", account).Scan(&id); err != nil {
 		return Allocation{}, err
@@ -242,6 +245,13 @@ func (s *Store) Allocate(ctx context.Context, account int64, prefix, mode string
 		return Allocation{}, err
 	}
 	name := strings.TrimRight(prefix, "-") + "-" + hex.EncodeToString(suffix[:])
+	var collision bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM relay_public_addresses WHERE address=$1)", name).Scan(&collision); err != nil {
+		return Allocation{}, err
+	}
+	if collision {
+		return Allocation{}, ErrAddressTaken
+	}
 	if _, err := tx.Exec(ctx, "INSERT INTO relay_tunnels(name,account_id,digest,password_digest,expires_at) VALUES($1,$2,$3,$4,$5)",
 		name, account, digest[:], passwordDigest, expires); err != nil {
 		var pgError *pgconn.PgError
@@ -249,6 +259,11 @@ func (s *Store) Allocate(ctx context.Context, account int64, prefix, mode string
 			return Allocation{}, errors.New("name allocation conflict")
 		}
 		return Allocation{}, err
+	}
+	if address != "" {
+		if err := reserveAddress(ctx, tx, LiveAddress, name, address); err != nil {
+			return Allocation{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Allocation{}, err
@@ -296,12 +311,26 @@ func (s *Store) Credential(ctx context.Context, name string) (Credential, error)
 // Revoke leaves a tombstone so a retired address can never be assigned to
 // somebody else. The operator path uses the same revocation as an owner.
 func (s *Store) Revoke(ctx context.Context, account int64, name string) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE relay_tunnels SET revoked_at=now()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockAddresses(ctx, tx); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE relay_tunnels SET revoked_at=now()
 		WHERE name=$1 AND ($2::bigint=0 OR account_id=$2) AND revoked_at IS NULL`, name, account)
-	if err == nil && tag.RowsAffected() == 0 {
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
 		return ErrMissing
 	}
-	return err
+	if err := releaseAddress(ctx, tx, LiveAddress, name); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Store) InvalidTunnels(ctx context.Context, names []string) ([]string, error) {

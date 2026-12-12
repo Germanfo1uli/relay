@@ -75,6 +75,44 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch {
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "addresses/"):
+		address := strings.ToLower(strings.TrimPrefix(path, "addresses/"))
+		if !ValidAddress(address) {
+			fail(w, 400, "invalid_address")
+			return
+		}
+		available, err := a.Store.AddressAvailable(ctx, address)
+		if a.failure(w, err) {
+			return
+		}
+		reply(w, 200, map[string]any{"name": address, "available": available, "url": a.PublicURL(address)})
+	case r.Method == http.MethodPut && (strings.HasPrefix(path, "sites/") || strings.HasPrefix(path, "tunnels/")) && strings.HasSuffix(path, "/address"):
+		kind, rest, _ := strings.Cut(path, "/")
+		name := strings.TrimSuffix(rest, "/address")
+		var request struct {
+			Address string `json:"address"`
+		}
+		if !protocol.IsLabel(name) || !decode(w, r, &request) {
+			fail(w, 400, "invalid_address")
+			return
+		}
+		address := strings.ToLower(request.Address)
+		if !ValidAddress(address) {
+			fail(w, 400, "invalid_address")
+			return
+		}
+		if kind == "sites" {
+			kind = StaticAddress
+		} else {
+			kind = LiveAddress
+		}
+		if a.failure(w, a.Store.ChangeAddress(ctx, account, kind, name, address)) {
+			return
+		}
+		if kind == LiveAddress {
+			a.Disconnect(name)
+		}
+		reply(w, 200, map[string]string{"url": a.PublicURL(address)})
 	case a.Hosting != nil && (path == "sites" || strings.HasPrefix(path, "sites/")):
 		a.Hosting.control(ctx, w, r, path, account, a.PublicURL)
 	case r.Method == http.MethodDelete && path == "session":
@@ -88,7 +126,11 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for i := range tunnels {
-			tunnels[i].URL = a.PublicURL(tunnels[i].Name)
+			address, err := a.Store.AddressFor(ctx, LiveAddress, tunnels[i].Name)
+			if a.failure(w, err) {
+				return
+			}
+			tunnels[i].URL = a.PublicURL(address)
 			tunnels[i].Active = a.Active(tunnels[i].Name)
 		}
 		reply(w, http.StatusOK, tunnels)
@@ -113,6 +155,7 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (a API) allocate(ctx context.Context, account int64, w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		Prefix     string `json:"prefix"`
+		Address    string `json:"address"`
 		Mode       string `json:"mode"`
 		TTLSeconds int    `json:"ttlSeconds"`
 	}
@@ -123,11 +166,19 @@ func (a API) allocate(ctx context.Context, account int64, w http.ResponseWriter,
 		fail(w, http.StatusBadRequest, "invalid_tunnel")
 		return
 	}
-	result, err := a.Store.Allocate(ctx, account, request.Prefix, request.Mode, time.Duration(request.TTLSeconds)*time.Second)
+	address := strings.ToLower(request.Address)
+	if address != "" && (!ValidAddress(address) || request.Mode == "temporary") {
+		fail(w, 400, "invalid_address")
+		return
+	}
+	result, err := a.Store.Allocate(ctx, account, request.Prefix, request.Mode, time.Duration(request.TTLSeconds)*time.Second, address)
 	if a.failure(w, err) {
 		return
 	}
-	result.URL = a.PublicURL(result.Name)
+	if address == "" {
+		address = result.Name
+	}
+	result.URL = a.PublicURL(address)
 	reply(w, http.StatusCreated, result)
 }
 
@@ -149,6 +200,8 @@ func (a API) failure(w http.ResponseWriter, err error) bool {
 		fail(w, http.StatusUnauthorized, "authentication_required")
 	case errors.Is(err, ErrMissing):
 		fail(w, http.StatusNotFound, "tunnel_not_found")
+	case errors.Is(err, ErrAddressTaken):
+		fail(w, http.StatusConflict, "address_taken")
 	case errors.Is(err, ErrQuota):
 		fail(w, http.StatusTooManyRequests, "quota_reached")
 	default:

@@ -1,4 +1,4 @@
-# Relay 0.4.0 для Windows
+# Relay для Windows
 
 Версия рассчитана на Windows 10/11 x64 с Microsoft Edge WebView2. Установщик NSIS работает в профиле текущего пользователя. При отсутствии WebView2 установщик загружает официальный компонент Microsoft. Внутренние экраны, темы, языки, проекты, публикации и обучение используют тот же интерфейс Relay, что и на macOS. Оконная рамка, системные диалоги и хранилище токенов предоставляются Windows. Клавиатурные сочетания используют Ctrl. [Требования Tauri и WebView2](https://v2.tauri.app/distribute/windows-installer/)
 
@@ -15,7 +15,7 @@
 .\relay-agent.exe stop 3000
 ```
 
-Команды общего состояния требуют открытого Relay. Публикация через CLI и MCP требует подтверждения в системном диалоге. MCP запускается командой `relay-agent.exe mcp` по stdio. Optimized Preview и локальный прототип Permanent Hosting используют CLI из [HOSTING.md](HOSTING.md) и поддерживают те же сценарии.
+Команды общего состояния требуют открытого Relay. Публикация через CLI и MCP требует подтверждения в системном диалоге. MCP запускается командой `relay-agent.exe mcp` по stdio. Команды Optimized Preview и Permanent Hosting описаны в [руководстве по хостингу](HOSTING.md).
 
 ## Сборка
 
