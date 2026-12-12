@@ -22,8 +22,91 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      macos: ${{ steps.filter.outputs.macos }}
+      windows: ${{ steps.filter.outputs.windows }}
+      linux: ${{ steps.filter.outputs.linux }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && github.event_name != 'workflow_dispatch' }}
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify changed desktop paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          macos=false
+          windows=false
+          linux=false
+
+          if [[ "$REF_NAME" == refs/tags/v* || "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            macos=true
+            windows=true
+            linux=true
+          else
+            base=""
+            if [[ "$EVENT_NAME" == "pull_request" ]]; then
+              base="$PR_BASE"
+            else
+              base="$PUSH_BEFORE"
+            fi
+            if [[ -z "$base" || "$base" =~ ^0+$ ]] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+              macos=true
+              windows=true
+              linux=true
+            else
+              mapfile -t files < <(git diff --name-only "$base" "$HEAD_SHA")
+              printf 'Changed files (%d):\n' "${#files[@]}"
+              for f in "${files[@]}"; do
+                printf '  %s\n' "$f"
+                case "$f" in
+                  *.md|infra/*|cmd/relay-gateway/*|services/gateway/*|services/controlplane/*|.github/workflows/server.yml|tests/cloud-pilot.py|tests/next-permanent.py|tests/fixtures/*|tests/hosting/*|tests/smoke.py|tests/desktop-local.py)
+                    ;;
+                  apps/desktop/src-tauri/tauri.windows.conf.json|apps/desktop/src-tauri/src/*_windows.rs|cmd/relay/*_windows.go|services/providers/*_windows.go|tests/desktop-windows*)
+                    windows=true
+                    ;;
+                  apps/desktop/src-tauri/tauri.linux.conf.json|apps/desktop/src-tauri/src/*_linux*.rs|cmd/relay/*_linux*.go|services/providers/*_linux*.go|tests/desktop-linux*)
+                    linux=true
+                    ;;
+                  apps/desktop/src-tauri/tauri.macos.conf.json|apps/desktop/src-tauri/src/qa_capture.rs|tests/desktop-e2e.py|tests/desktop-quick.py)
+                    macos=true
+                    ;;
+                  cmd/relay/*_unix.go|services/providers/*_unix.go|services/providers/ssh_openssh.go)
+                    macos=true
+                    linux=true
+                    ;;
+                  apps/desktop/*|cmd/relay/*|packages/protocol/*|internal/relayhttp/*|services/agent/*|services/providers/*|services/statichost/*|go.mod|go.sum|.github/workflows/desktop.yml)
+                    macos=true
+                    windows=true
+                    linux=true
+                    ;;
+                esac
+              done
+            fi
+          fi
+
+          printf 'Result: macos=%s windows=%s linux=%s\n' "$macos" "$windows" "$linux"
+          {
+            echo "macos=$macos"
+            echo "windows=$windows"
+            echo "linux=$linux"
+          } >> "$GITHUB_OUTPUT"
+
   macos:
     name: macOS arm64
+    needs: [changes]
+    if: needs.changes.outputs.macos == 'true'
     runs-on: macos-15
     timeout-minutes: 40
     env:
@@ -103,6 +186,8 @@ jobs:
 
   windows:
     name: Windows x64
+    needs: [changes]
+    if: needs.changes.outputs.windows == 'true'
     runs-on: windows-2025
     timeout-minutes: 40
     env:
@@ -191,6 +276,8 @@ jobs:
 
   linux:
     name: Linux ${{ matrix.deb }}
+    needs: [changes]
+    if: needs.changes.outputs.linux == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -318,7 +405,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [macos, windows, linux]
+    needs: [changes, macos, windows, linux]
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
