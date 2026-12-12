@@ -54,6 +54,6 @@ node node_modules/@tauri-apps/cli/tauri.js build --bundles deb,rpm,appimage -- -
 
 Пакеты появляются в `apps/desktop/src-tauri/target/release/bundle/{deb,rpm,appimage}/`.
 
-## CI и подпись пакетов
+## CI, релизы и подпись пакетов
 
-Сборка GitHub Actions (`.github/workflows/linux.yml`) собирает `.deb`, `.rpm` и `.AppImage` для `x64` (`ubuntu-24.04`) и `arm64` (`ubuntu-24.04-arm`), прогоняет тесты Go, Rust (включая интеграционный тест Secret Service под `dbus-run-session` + `gnome-keyring-daemon`), проверяет состав пакетов, устанавливает `.deb` и выполняет smoke-тест `tests/desktop-linux.mjs` под `xvfb-run`. Криптографическая подпись `.deb`/`.rpm`/`.AppImage` в проекте пока отсутствует.
+Сборка GitHub Actions (`.github/workflows/desktop.yml`) собирает `.deb` и `.AppImage` для `amd64` (`ubuntu-24.04`) и `arm64` (`ubuntu-24.04-arm`) с `RELAY_CLOUD_URL` (по умолчанию `https://relayhost.ru`), прогоняет тесты Go, Rust (включая интеграционный тест Secret Service под `dbus-run-session` + `gnome-keyring-daemon`), проверяет состав пакетов, устанавливает `.deb` и выполняет smoke-тест `tests/desktop-linux.mjs` под `xvfb-run`. При пуше тега `v*` (или ручном запуске `workflow_dispatch` с указанием `release_tag`) workflow публикует `Relay-<version>-Cloud-Linux-{amd64,arm64}.{deb,AppImage}` и `SHA256SUMS-Linux.txt` в GitHub Releases рядом со сборками macOS и Windows. Криптографическая подпись `.deb`/`.AppImage` в проекте пока отсутствует.

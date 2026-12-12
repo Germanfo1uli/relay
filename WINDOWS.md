@@ -28,4 +28,4 @@ pnpm lint
 pnpm desktop:build
 ```
 
-Установщик появляется в `apps/desktop/src-tauri/target/release/bundle/nsis/`. Сборка GitHub Actions устанавливает его в чистую папку, проверяет CLI, поиск локального сайта и отрисовку общих экранов в WebView2. Сертификат для подписи Windows в проекте пока отсутствует.
+Установщик появляется в `apps/desktop/src-tauri/target/release/bundle/nsis/`. Сборка GitHub Actions (`.github/workflows/desktop.yml`) собирает установщик с `RELAY_CLOUD_URL` (по умолчанию `https://relayhost.ru`), прогоняет тесты Go и Rust (включая `password_vault_round_trip`), устанавливает NSIS в чистую папку, проверяет CLI, поиск локального сайта, single-instance и отрисовку общих экранов в WebView2. При пуше тега `v*` (или ручном запуске с `release_tag`) публикуются `Relay-<version>-Cloud-Windows-x64-Setup.exe` и `SHA256SUMS-Windows.txt` в GitHub Releases рядом со сборками macOS и Linux. Сертификат для подписи Windows в проекте пока отсутствует.

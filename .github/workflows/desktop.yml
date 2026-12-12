@@ -1,0 +1,301 @@
+name: Relay Desktop (Windows & Linux)
+
+on:
+  push:
+    branches: [main, linux_desktop_app_port]
+    tags: ['v*']
+  pull_request:
+    branches: [main, linux_desktop_app_port]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional existing v* tag to upload release installers to (leave empty for CI build only)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relay-desktop-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      RELAY_CLOUD_URL: ${{ vars.RELAY_CLOUD_URL || 'https://relayhost.ru' }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '26'
+      - name: Set up Rust and pnpm
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup default 1.100.1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm install --global pnpm@11.25.0
+      - name: Test Go tunnel core
+        run: |
+          go vet ./...
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go test ./...
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          go build ./...
+      - name: Build frontend and sidecars
+        working-directory: apps/desktop
+        run: |
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pnpm lint
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pnpm build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pnpm sidecar
+      - name: Test Rust desktop backend
+        working-directory: apps/desktop/src-tauri
+        run: |
+          cargo test --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked password_vault_round_trip -- --ignored
+      - name: Build Windows NSIS installer
+        working-directory: apps/desktop
+        run: |
+          node node_modules/@tauri-apps/cli/tauri.js build --bundles nsis -- --locked
+      - name: Install and verify Relay with WebView2
+        run: |
+          $items = @(Get-ChildItem apps/desktop/src-tauri/target/release/bundle/nsis -Filter '*-setup.exe')
+          if ($items.Count -ne 1) { throw "Expected one NSIS package" }
+          $install = Join-Path $env:RUNNER_TEMP 'relay-windows-test'
+          $installer = Start-Process -FilePath $items[0].FullName -ArgumentList @('/S', "/D=$install") -PassThru -Wait
+          if ($installer.ExitCode) { throw "NSIS returned $($installer.ExitCode)" }
+          node tests/desktop-windows.mjs $install "$env:RUNNER_TEMP/relay-evidence"
+      - name: Prepare Windows release assets
+        run: |
+          $version = (Get-Content apps/desktop/src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          $items = @(Get-ChildItem apps/desktop/src-tauri/target/release/bundle/nsis -Filter '*-setup.exe')
+          if ($items.Count -ne 1) { throw "Expected one NSIS package" }
+          New-Item -ItemType Directory -Force windows-release | Out-Null
+          $name = "Relay-$version-Cloud-Windows-x64-Setup.exe"
+          $dest = Join-Path windows-release $name
+          Copy-Item $items[0].FullName $dest
+          $hash = (Get-FileHash $dest -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText(
+            (Join-Path (Resolve-Path windows-release) 'SHA256SUMS-Windows.txt'),
+            "$hash  $name`n",
+            [System.Text.UTF8Encoding]::new($false)
+          )
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: relay-windows-x64
+          path: windows-release
+          if-no-files-found: error
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: relay-windows-evidence
+          path: ${{ runner.temp }}/relay-evidence
+          if-no-files-found: warn
+
+  linux:
+    name: Linux ${{ matrix.deb }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+            deb: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            deb: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      RELAY_CLOUD_URL: ${{ vars.RELAY_CLOUD_URL || 'https://relayhost.ru' }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '26'
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libdbus-1-dev \
+            patchelf \
+            file \
+            xdg-utils \
+            xvfb \
+            xdotool \
+            imagemagick \
+            dbus-x11 \
+            gnome-keyring \
+            jq
+      - name: Set up Rust and pnpm
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          npm install --global pnpm@11.25.0
+      - name: Test Go tunnel core
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -race ./...
+          go build ./...
+      - name: Build frontend and sidecars
+        working-directory: apps/desktop
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm lint
+          pnpm build
+          pnpm sidecar
+      - name: Test Rust desktop backend
+        working-directory: apps/desktop/src-tauri
+        run: |
+          cargo test --locked
+          dbus-run-session -- sh -c 'echo -n relay-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null && cargo test --locked secret_service -- --ignored'
+      - name: Build Linux deb and AppImage packages
+        working-directory: apps/desktop
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          node node_modules/@tauri-apps/cli/tauri.js build --bundles deb,appimage -- --locked
+      - name: Verify package contents
+        run: |
+          shopt -s nullglob
+          debs=(apps/desktop/src-tauri/target/release/bundle/deb/*.deb)
+          appimages=(apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage)
+          test "${#debs[@]}" -eq 1
+          test "${#appimages[@]}" -eq 1
+          test -s "${appimages[0]}"
+          deb_contents="$(dpkg-deb -c "${debs[0]}")"
+          echo "$deb_contents" | grep -q 'usr/bin/relay-desktop'
+          echo "$deb_contents" | grep -q 'usr/bin/relay-agent'
+          echo "$deb_contents" | grep -q 'usr/bin/relay-cloudflared'
+          echo "$deb_contents" | grep -q '\.desktop$'
+          dpkg-deb -f "${debs[0]}" Depends | grep -q 'libayatana-appindicator3-1'
+      - name: Install deb and run smoke test
+        run: |
+          shopt -s nullglob
+          debs=(apps/desktop/src-tauri/target/release/bundle/deb/*.deb)
+          sudo apt-get install -y "./${debs[0]}"
+          dbus-run-session -- xvfb-run -a node tests/desktop-linux.mjs /usr/bin "$RUNNER_TEMP/relay-evidence"
+      - name: Prepare Linux release assets
+        run: |
+          shopt -s nullglob
+          version="$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)"
+          debs=(apps/desktop/src-tauri/target/release/bundle/deb/*.deb)
+          appimages=(apps/desktop/src-tauri/target/release/bundle/appimage/*.AppImage)
+          test "${#debs[@]}" -eq 1
+          test "${#appimages[@]}" -eq 1
+          mkdir -p linux-release
+          cp "${debs[0]}" "linux-release/Relay-${version}-Cloud-Linux-${{ matrix.deb }}.deb"
+          cp "${appimages[0]}" "linux-release/Relay-${version}-Cloud-Linux-${{ matrix.deb }}.AppImage"
+          chmod +x "linux-release/Relay-${version}-Cloud-Linux-${{ matrix.deb }}.AppImage"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: relay-linux-${{ matrix.deb }}
+          path: linux-release
+          if-no-files-found: error
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: relay-linux-evidence-${{ matrix.deb }}
+          path: ${{ runner.temp }}/relay-evidence
+          if-no-files-found: warn
+
+  release:
+    name: Publish GitHub Release
+    needs: [windows, linux]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: relay-windows-x64
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: relay-linux-amd64
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: relay-linux-arm64
+          path: release-assets
+      - name: Verify release assets and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${INPUT_TAG}"
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: $TAG" >&2
+            exit 1
+          fi
+          VERSION="$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)"
+          if [[ "${TAG#v}" != "$VERSION" ]]; then
+            echo "Tag $TAG does not match tauri.conf.json version $VERSION" >&2
+            exit 1
+          fi
+          (
+            cd release-assets
+            LC_ALL=C sha256sum \
+              "Relay-${VERSION}-Cloud-Linux-amd64.deb" \
+              "Relay-${VERSION}-Cloud-Linux-amd64.AppImage" \
+              "Relay-${VERSION}-Cloud-Linux-arm64.deb" \
+              "Relay-${VERSION}-Cloud-Linux-arm64.AppImage" \
+              > SHA256SUMS-Linux.txt
+          )
+          for asset in \
+            "Relay-${VERSION}-Cloud-Windows-x64-Setup.exe" \
+            "SHA256SUMS-Windows.txt" \
+            "Relay-${VERSION}-Cloud-Linux-amd64.deb" \
+            "Relay-${VERSION}-Cloud-Linux-amd64.AppImage" \
+            "Relay-${VERSION}-Cloud-Linux-arm64.deb" \
+            "Relay-${VERSION}-Cloud-Linux-arm64.AppImage" \
+            "SHA256SUMS-Linux.txt"; do
+            test -s "release-assets/$asset"
+          done
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" release-assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --title "Relay ${VERSION} — Cloud" \
+              --notes "Relay Cloud ${VERSION} desktop installers for Windows x64 (.exe) and Linux amd64/arm64 (.deb, .AppImage)."
+          fi
