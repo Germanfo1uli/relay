@@ -1,0 +1,271 @@
+name: Relay Server & GHCR Images
+
+on:
+  push:
+    branches: [main, linux_desktop_app_port]
+    tags: ['v*']
+  pull_request:
+    branches: [main, linux_desktop_app_port]
+  workflow_dispatch:
+    inputs:
+      push_images:
+        description: 'Push multi-arch server images to GHCR'
+        required: false
+        default: true
+        type: boolean
+      image_tag:
+        description: 'Optional release tag (e.g. 0.6.2); defaults to tauri.conf.json version'
+        required: false
+        default: ''
+        type: string
+      tag_latest:
+        description: 'Also update the :latest tag in GHCR'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relay-server-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+jobs:
+  changes:
+    name: Detect changed server paths
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      server: ${{ steps.filter.outputs.server }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') && github.event_name != 'workflow_dispatch' }}
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify changed server paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          server=false
+
+          if [[ "$REF_NAME" == refs/tags/v* || "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            server=true
+          else
+            base=""
+            if [[ "$EVENT_NAME" == "pull_request" ]]; then
+              base="$PR_BASE"
+            else
+              base="$PUSH_BEFORE"
+            fi
+            if [[ -z "$base" || "$base" =~ ^0+$ ]] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+              server=true
+            else
+              mapfile -t files < <(git diff --name-only "$base" "$HEAD_SHA")
+              printf 'Changed files (%d):\n' "${#files[@]}"
+              for f in "${files[@]}"; do
+                printf '  %s\n' "$f"
+                case "$f" in
+                  cmd/relay-gateway/*|packages/protocol/*|internal/relayhttp/*|services/gateway/*|services/controlplane/*|services/statichost/*|go.mod|go.sum|infra/*|tests/integration/*|tests/smoke.py|.github/workflows/server.yml)
+                    server=true
+                    ;;
+                esac
+              done
+            fi
+          fi
+
+          printf 'Result: server=%s\n' "$server"
+          echo "server=$server" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Test Gateway & Control Plane
+    needs: [changes]
+    if: needs.changes.outputs.server == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: relay_test
+          POSTGRES_PASSWORD: relay_test_password
+          POSTGRES_DB: relay_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Validate cloud shell scripts
+        run: |
+          bash -n infra/cloud/*.sh
+      - name: Test Go gateway, controlplane and static host
+        env:
+          RELAY_TEST_POSTGRES: postgres://relay_test:relay_test_password@127.0.0.1:5432/relay_test?sslmode=disable
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -race ./...
+          go build ./cmd/relay-gateway
+      - name: Run tunnel smoke test
+        run: |
+          python3 tests/smoke.py
+
+  images:
+    name: Build & Push Server Images (GHCR)
+    needs: [changes, test]
+    if: needs.changes.outputs.server == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - name: Determine image metadata and push policy
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          REF_SHORT: ${{ github.ref_name }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          HEAD_SHA: ${{ github.sha }}
+          INPUT_PUSH: ${{ inputs.push_images }}
+          INPUT_TAG: ${{ inputs.image_tag }}
+          INPUT_LATEST: ${{ inputs.tag_latest }}
+        run: |
+          set -euo pipefail
+          owner="${REPO_OWNER,,}"
+          short_sha="${HEAD_SHA:0:7}"
+          gateway_repo="ghcr.io/${owner}/relay-cloud-gateway"
+          edge_repo="ghcr.io/${owner}/relay-cloud-edge"
+
+          push=false
+          version="$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)"
+          tags_suffix=()
+
+          if [[ "$REF_NAME" == refs/tags/v* ]]; then
+            push=true
+            tag="${REF_SHORT#v}"
+            version="$tag"
+            tags_suffix+=("$tag" "sha-${short_sha}")
+            if [[ "$tag" != *-* ]]; then
+              tags_suffix+=("latest")
+            fi
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ "$INPUT_PUSH" == "true" ]]; then
+              push=true
+            fi
+            tag="${INPUT_TAG#v}"
+            if [[ -z "$tag" ]]; then
+              tag="$version"
+            fi
+            version="$tag"
+            tags_suffix+=("$tag" "sha-${short_sha}")
+            if [[ "$INPUT_LATEST" == "true" ]]; then
+              tags_suffix+=("latest")
+            fi
+          elif [[ "$REF_NAME" == "refs/heads/main" ]]; then
+            push=true
+            tags_suffix+=("main" "sha-${short_sha}")
+          else
+            tags_suffix+=("ci-${short_sha}")
+          fi
+
+          gateway_tags=""
+          edge_tags=""
+          for suffix in "${tags_suffix[@]}"; do
+            gateway_tags+="${gateway_repo}:${suffix}"$'\n'
+            edge_tags+="${edge_repo}:${suffix}"$'\n'
+          done
+
+          {
+            echo "push=$push"
+            echo "version=$version"
+            echo "gateway_tags<<EOF"
+            printf '%s' "$gateway_tags"
+            echo "EOF"
+            echo "edge_tags<<EOF"
+            printf '%s' "$edge_tags"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+          printf 'push=%s version=%s\n' "$push" "$version"
+          printf 'Gateway tags:\n%s' "$gateway_tags"
+          printf 'Edge tags:\n%s' "$edge_tags"
+      - name: Build local edge image and validate Caddyfile
+        uses: docker/build-push-action@v6
+        with:
+          context: infra/cloud
+          file: infra/cloud/Dockerfile.caddy
+          platforms: linux/amd64
+          load: true
+          tags: relay-cloud-edge:ci-validate
+          cache-from: type=gha,scope=relay-cloud-edge
+          cache-to: type=gha,mode=max,scope=relay-cloud-edge
+      - name: Validate production Caddyfile with Cloudflare module
+        run: |
+          docker run --rm \
+            --entrypoint /usr/bin/caddy \
+            -e RELAY_CONTROL_HOST=control.example.test \
+            -e RELAY_PUBLIC_DOMAIN=tunnels.example.test \
+            -e RELAY_ACME_EMAIL=ci@example.test \
+            -e CLOUDFLARE_API_TOKEN=ci-validation-placeholder-token \
+            -v "$PWD/infra/cloud/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            relay-cloud-edge:ci-validate \
+            validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      - name: Log in to GitHub Container Registry
+        if: steps.meta.outputs.push == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push relay-cloud-gateway (amd64 + arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: infra/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ steps.meta.outputs.push == 'true' }}
+          tags: ${{ steps.meta.outputs.gateway_tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.description=Relay Cloud Gateway & Static Host
+          cache-from: type=gha,scope=relay-cloud-gateway
+          cache-to: type=gha,mode=max,scope=relay-cloud-gateway
+      - name: Build and push relay-cloud-edge (amd64 + arm64)
+        uses: docker/build-push-action@v6
+        with:
+          context: infra/cloud
+          file: infra/cloud/Dockerfile.caddy
+          platforms: linux/amd64,linux/arm64
+          push: ${{ steps.meta.outputs.push == 'true' }}
+          tags: ${{ steps.meta.outputs.edge_tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+            org.opencontainers.image.description=Relay Cloud Edge Caddy with Cloudflare DNS module
+          cache-from: type=gha,scope=relay-cloud-edge
+          cache-to: type=gha,mode=max,scope=relay-cloud-edge

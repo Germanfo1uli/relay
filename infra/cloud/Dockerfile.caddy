@@ -1,6 +1,8 @@
-FROM caddy:2.11.9-builder-alpine AS build
-ENV GOMAXPROCS=2 GOFLAGS=-p=2
-RUN xcaddy build v2.11.9 --with github.com/caddy-dns/cloudflare@v0.2.4
+FROM --platform=$BUILDPLATFORM caddy:2.11.9-builder-alpine AS build
+ARG TARGETOS=linux
+ARG TARGETARCH
+ENV GOMAXPROCS=2 GOFLAGS=-p=2 CGO_ENABLED=0
+RUN GOOS=${TARGETOS} GOARCH=${TARGETARCH} xcaddy build v2.11.9 --with github.com/caddy-dns/cloudflare@v0.2.4 --output /usr/bin/caddy
 
 FROM caddy:2.11.9-alpine
 COPY --from=build /usr/bin/caddy /usr/bin/caddy
