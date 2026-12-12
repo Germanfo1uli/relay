@@ -1,6 +1,10 @@
 use gtk::prelude::*;
 
-pub(super) fn native_confirm(port: u16, russian: bool) -> crate::model::Result<bool> {
+pub(super) fn native_confirm(
+    _window: Option<&tauri::WebviewWindow>,
+    port: u16,
+    russian: bool,
+) -> crate::model::Result<bool> {
     let (title, body, allow, cancel) = if russian {
         (
             "Опубликовать локальный сайт",

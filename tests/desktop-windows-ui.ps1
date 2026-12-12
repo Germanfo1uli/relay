@@ -1,4 +1,4 @@
-param(
+﻿param(
   [Parameter(Mandatory)] [int] $AppProcessId,
   [Parameter(Mandatory)] [string] $OutputDirectory
 )
@@ -38,6 +38,14 @@ function Find-ByName([string] $Name) {
   $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
 }
 
+function Find-AnyName([string[]] $Names) {
+  foreach ($name in $Names) {
+    $found = Find-ByName $name
+    if ($null -ne $found) { return $found }
+  }
+  return $null
+}
+
 function Save-Window([string] $FileName) {
   $rect = $window.Current.BoundingRectangle
   $bitmap = [System.Drawing.Bitmap]::new([int]$rect.Width, [int]$rect.Height)
@@ -68,11 +76,13 @@ if ($rect.Left -lt $workArea.Left - 8 -or $rect.Right -gt $workArea.Right + 8 -o
 
 # Automation reads the rendered accessibility tree of the installed release.
 # It does not expose a WebView2 debugger endpoint.
-$null = Find-Until { Find-ByName 'Website hosting' } 'WebView2 did not render the Website hosting heading'
-$button = Find-Until { Find-ByName 'Local Sites' } 'WebView2 did not render the Local Sites navigation'
+$null = Find-Until { Find-AnyName @('Добро пожаловать в Relay', 'Welcome to Relay') } 'WebView2 did not render the Welcome dialog'
+$skip = Find-Until { Find-AnyName @('Пропустить обучение', 'Skip the guide') } 'WebView2 did not render the Skip guide button'
+$skip.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+$null = Find-Until { Find-AnyName @('Обзор', 'Overview', 'Relay Cloud') } 'WebView2 did not render the Overview screen'
+$button = Find-Until { Find-AnyName @('Локальные сайты', 'Local Sites') } 'WebView2 did not render the Local Sites navigation'
 Save-Window 'Relay-Windows-Home.png'
-$invoke = $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-$invoke.Invoke()
-$null = Find-Until { Find-ByName 'Quick Publish' } 'WebView2 did not render the Local Sites publication controls'
+$button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+$null = Find-Until { Find-AnyName @('Порт вручную', 'Manual port') } 'WebView2 did not render the Local Sites controls'
 Save-Window 'Relay-Windows-Local-Sites.png'
-Write-Output 'Installed Relay rendered Home and Local Sites through WebView2'
+Write-Output 'Installed Relay 0.6.2 rendered Overview and Local Sites through WebView2'

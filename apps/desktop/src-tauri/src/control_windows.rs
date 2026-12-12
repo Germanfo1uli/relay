@@ -1,17 +1,19 @@
 use std::fs::OpenOptions;
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader as StdBufReader, Read, Write};
 use std::path::Path;
 use std::ptr::null_mut;
 use std::time::Duration;
 use tauri::AppHandle;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
-use windows_sys::Win32::Foundation::LocalFree;
+use windows_sys::Win32::Foundation::{HWND, LocalFree, S_OK};
 use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_SETFOREGROUND, MB_YESNO, MessageBoxW,
+use windows_sys::Win32::UI::Controls::{
+    TASKDIALOG_BUTTON, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TD_WARNING_ICON,
+    TDF_ALLOW_DIALOG_CANCELLATION, TDF_POSITION_RELATIVE_TO_WINDOW, TaskDialogIndirect,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{IDCANCEL, IDYES};
 
 pub fn start(app: &AppHandle, directory: &Path) -> io::Result<()> {
     let lock = OpenOptions::new()
@@ -53,6 +55,39 @@ pub fn start(app: &AppHandle, directory: &Path) -> io::Result<()> {
         let _ = std::fs::remove_file(marker);
     });
     result.recv().map_err(io::Error::other)?
+}
+
+pub fn focus_existing(directory: &Path) -> bool {
+    let Ok(marker) = std::fs::read_to_string(directory.join("control.pipe")) else {
+        return false;
+    };
+    let name = marker.trim();
+    let Some(suffix) = name.strip_prefix(r"\\.\pipe\relay-desktop-") else {
+        return false;
+    };
+    if suffix.len() != 32
+        || !suffix
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return false;
+    }
+    let Ok(mut pipe) = OpenOptions::new().read(true).write(true).open(name) else {
+        return false;
+    };
+    if pipe
+        .write_all(b"{\"version\":1,\"action\":\"focus\"}\n")
+        .is_err()
+        || pipe.flush().is_err()
+    {
+        return false;
+    }
+    let mut response = String::new();
+    let mut reader = StdBufReader::new(pipe.take(512));
+    if reader.read_line(&mut response).is_err() {
+        return false;
+    }
+    response.contains("\"result\"")
 }
 
 fn pipe(name: &str) -> io::Result<NamedPipeServer> {
@@ -110,13 +145,19 @@ async fn exchange(app: &AppHandle, server: &mut NamedPipeServer) -> io::Result<(
     .await?
 }
 
-pub(super) fn native_confirm(port: u16, russian: bool) -> crate::model::Result<bool> {
-    let (title, body) = if russian {
+pub(super) fn native_confirm(
+    window: Option<&tauri::WebviewWindow>,
+    port: u16,
+    russian: bool,
+) -> crate::model::Result<bool> {
+    let (title, body, allow, cancel) = if russian {
         (
             "Опубликовать локальный сайт",
             format!(
                 "CLI или MCP запрашивает публикацию localhost:{port} через Cloudflare Quick Tunnel. Любой, у кого есть ссылка, получит доступ."
             ),
+            "Опубликовать",
+            "Отмена",
         )
     } else {
         (
@@ -124,20 +165,49 @@ pub(super) fn native_confirm(port: u16, russian: bool) -> crate::model::Result<b
             format!(
                 "CLI or MCP requested to publish localhost:{port} using Cloudflare Quick Tunnel. Anyone with the link can open it."
             ),
+            "Publish",
+            "Cancel",
         )
     };
-    let choice = unsafe {
-        MessageBoxW(
-            null_mut(),
-            wide(&body).as_ptr(),
-            wide(title).as_ptr(),
-            MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND,
-        )
+    let parent: HWND = window
+        .and_then(|win| win.hwnd().ok())
+        .map_or(null_mut(), |hwnd| hwnd.0);
+    let caption = wide("Relay");
+    let instruction = wide(title);
+    let content = wide(&body);
+    let allow_label = wide(allow);
+    let cancel_label = wide(cancel);
+    let buttons = [
+        TASKDIALOG_BUTTON {
+            nButtonID: IDYES,
+            pszButtonText: allow_label.as_ptr(),
+        },
+        TASKDIALOG_BUTTON {
+            nButtonID: IDCANCEL,
+            pszButtonText: cancel_label.as_ptr(),
+        },
+    ];
+    let config = TASKDIALOGCONFIG {
+        cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
+        hwndParent: parent,
+        dwFlags: TDF_POSITION_RELATIVE_TO_WINDOW | TDF_ALLOW_DIALOG_CANCELLATION,
+        pszWindowTitle: caption.as_ptr(),
+        Anonymous1: TASKDIALOGCONFIG_0 {
+            pszMainIcon: TD_WARNING_ICON,
+        },
+        pszMainInstruction: instruction.as_ptr(),
+        pszContent: content.as_ptr(),
+        cButtons: buttons.len() as u32,
+        pButtons: buttons.as_ptr(),
+        nDefaultButton: IDCANCEL,
+        ..Default::default()
     };
-    if choice == 0 {
+    let mut pressed = 0i32;
+    let status = unsafe { TaskDialogIndirect(&config, &mut pressed, null_mut(), null_mut()) };
+    if status != S_OK {
         Err("nativeDialog")
     } else {
-        Ok(choice == IDYES)
+        Ok(pressed == IDYES)
     }
 }
 

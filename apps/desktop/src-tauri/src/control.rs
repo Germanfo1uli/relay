@@ -139,14 +139,19 @@ fn confirm(app: &AppHandle, language: &str, port: u16) -> crate::model::Result<b
     let handle = app.clone();
     app.run_on_main_thread(move || {
         show(&handle);
-        let _ = send.send(native_confirm(port, russian));
+        let window = handle.get_webview_window("main");
+        let _ = send.send(native_confirm(window.as_ref(), port, russian));
     })
     .map_err(|_| "nativeDialog")?;
     receive.recv().map_err(|_| "nativeDialog")?
 }
 
 #[cfg(target_os = "macos")]
-fn native_confirm(port: u16, russian: bool) -> crate::model::Result<bool> {
+fn native_confirm(
+    _window: Option<&tauri::WebviewWindow>,
+    port: u16,
+    russian: bool,
+) -> crate::model::Result<bool> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn};
     use objc2_foundation::NSString;
@@ -184,9 +189,9 @@ mod windows;
 #[cfg(windows)]
 use windows::native_confirm;
 #[cfg(windows)]
-pub use windows::start;
-#[cfg(windows)]
 pub(crate) use windows::wide;
+#[cfg(windows)]
+pub use windows::{focus_existing, start};
 
 #[cfg(target_os = "linux")]
 #[path = "control_linux.rs"]

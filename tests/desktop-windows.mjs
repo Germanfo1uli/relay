@@ -44,7 +44,7 @@ async function retry(operation, description, milliseconds = 35_000) {
 
 
 try {
-  assert.match((await exec(cli, ["--help"])).stdout, /Relay 0\.4/);
+  assert.match((await exec(cli, ["--help"])).stdout, /^Relay 0\.6\.2/);
   assert.match((await exec(join(install, "cloudflared.exe"), ["--version"])).stdout, /^cloudflared version 2026\.11\.2/);
   results.installedBinaries = true;
   desktop = spawn(join(install, "relay-desktop.exe"), [], { env, windowsHide: true });
@@ -59,6 +59,19 @@ try {
   assert.deepEqual(listed.quick, []);
   assert.deepEqual(listed.selfHosted, []);
   results.discoveryAndControlPipe = true;
+
+  // Verify single-instance handoff: second launch focuses first and exits with code 0.
+  const second = spawn(join(install, "relay-desktop.exe"), [], { env, windowsHide: true });
+  const [exitCode] = await Promise.race([
+    once(second, "exit"),
+    delay(15_000).then(() => {
+      second.kill();
+      throw new Error("Second relay-desktop.exe instance did not exit within 15s");
+    }),
+  ]);
+  assert.equal(exitCode, 0, "Second instance should exit with code 0");
+  assert.equal(desktop.exitCode, null, "First instance should stay running");
+  results.singleInstance = true;
   const uiTest = new URL("./desktop-windows-ui.ps1", import.meta.url);
   const stdout = await exec("powershell.exe", [
     "-NoProfile", "-File", fileURLToPath(uiTest),

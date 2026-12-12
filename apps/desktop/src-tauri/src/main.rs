@@ -219,9 +219,11 @@ async fn native_token(
             return Ok(Some(token));
         }
     }
+    let handle = app.clone();
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     app.run_on_main_thread(move || {
-        let _ = sender.send(secrets::prompt(&language, &name));
+        let window = handle.get_webview_window("main");
+        let _ = sender.send(secrets::prompt(window.as_ref(), &language, &name));
     })
     .map_err(|_| "nativeDialog")?;
     tauri::async_runtime::spawn_blocking(move || receiver.recv())
@@ -834,7 +836,7 @@ fn main() {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             if control::focus_existing(&path) {
                 std::process::exit(0);
             }
@@ -860,6 +862,19 @@ fn main() {
             let tray = tray.icon(tauri::image::Image::from_bytes(include_bytes!(
                 "../icons/32x32.png"
             ))?);
+            #[cfg(windows)]
+            let tray = tray
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, event| {
+                    if let tauri::tray::TrayIconEvent::Click {
+                        button: tauri::tray::MouseButton::Left,
+                        button_state: tauri::tray::MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        show(tray.app_handle());
+                    }
+                });
             tray.tooltip("Relay")
                 .menu(&tray_menu(app.handle(), russian)?)
                 .on_menu_event(|app, event| tray_action(app, event.id().as_ref()))

@@ -35,7 +35,11 @@ pub fn remove(server: &str, name: &str) -> Result<()> {
     }
 }
 
-pub fn prompt(language: &str, name: &str) -> Result<Option<Zeroizing<String>>> {
+pub fn prompt(
+    _window: Option<&tauri::WebviewWindow>,
+    language: &str,
+    name: &str,
+) -> Result<Option<Zeroizing<String>>> {
     let russian = language == "ru";
     let invitation = name == "@managed-session";
     let title = match (russian, invitation) {

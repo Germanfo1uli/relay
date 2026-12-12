@@ -1,80 +1,75 @@
 use super::{SERVICE, validate};
 use crate::{control::wide, model::Result};
+use std::ffi::c_void;
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{ERROR_CANCELLED, ERROR_NOT_FOUND, GetLastError};
-use windows_sys::Win32::Security::Credentials::*;
+use windows::Security::Credentials::{PasswordCredential, PasswordVault};
+use windows::core::{HRESULT, HSTRING};
+use windows_sys::Win32::Foundation::{ERROR_CANCELLED, ERROR_NOT_FOUND, HWND};
+use windows_sys::Win32::Security::Credentials::{
+    CREDUI_INFOW, CREDUIWIN_GENERIC, CredPackAuthenticationBufferW,
+    CredUIPromptForWindowsCredentialsW, CredUnPackAuthenticationBufferW,
+};
+use windows_sys::Win32::System::Com::CoTaskMemFree;
 use zeroize::{Zeroize, Zeroizing};
 
-fn target(server: &str, name: &str) -> Vec<u16> {
-    wide(&format!("{SERVICE}|{server}|{name}"))
+fn resource() -> HSTRING {
+    HSTRING::from(SERVICE)
+}
+
+fn account(server: &str, name: &str) -> HSTRING {
+    HSTRING::from(format!("{server}|{name}"))
+}
+
+fn is_not_found(error: &windows::core::Error) -> bool {
+    error.code() == HRESULT::from_win32(ERROR_NOT_FOUND)
 }
 
 pub fn read(server: &str, name: &str) -> Result<Zeroizing<String>> {
-    unsafe {
-        let mut credential: *mut CREDENTIALW = null_mut();
-        if CredReadW(
-            target(server, name).as_ptr(),
-            CRED_TYPE_GENERIC,
-            0,
-            &mut credential,
-        ) == 0
-        {
-            return Err(if GetLastError() == ERROR_NOT_FOUND {
+    let vault = PasswordVault::new().map_err(|_| "keychainUnavailable")?;
+    let credential = vault
+        .Retrieve(&resource(), &account(server, name))
+        .map_err(|error| {
+            if is_not_found(&error) {
                 "tokenRequired"
             } else {
                 "keychainUnavailable"
-            });
-        }
-        let blob = (*credential).CredentialBlob;
-        let size = (*credential).CredentialBlobSize as usize;
-        let token = if size == 43 && !blob.is_null() {
-            let buffer = std::slice::from_raw_parts_mut(blob, size);
-            let token = std::str::from_utf8(buffer).map(|value| Zeroizing::new(value.to_owned()));
-            buffer.zeroize();
-            token.map_err(|_| "invalidToken")
-        } else {
-            Err("invalidToken")
-        };
-        CredFree(credential.cast());
-        let token = token?;
-        validate(&token)?;
-        Ok(token)
-    }
+            }
+        })?;
+    let _ = credential.RetrievePassword();
+    let raw = credential.Password().map_err(|_| "keychainUnavailable")?;
+    let token = Zeroizing::new(String::from_utf16(raw.as_wide()).map_err(|_| "invalidToken")?);
+    validate(&token)?;
+    Ok(token)
 }
 
 pub fn save(server: &str, name: &str, token: &str) -> Result<()> {
     validate(token)?;
-    let blob = Zeroizing::new(token.as_bytes().to_vec());
-    let mut target = target(server, name);
-    let mut user = wide("Relay");
-    let credential = CREDENTIALW {
-        Type: CRED_TYPE_GENERIC,
-        TargetName: target.as_mut_ptr(),
-        CredentialBlob: blob.as_ptr().cast_mut(),
-        CredentialBlobSize: blob.len() as u32,
-        Persist: CRED_PERSIST_LOCAL_MACHINE,
-        UserName: user.as_mut_ptr(),
-        ..Default::default()
-    };
-    if unsafe { CredWriteW(&credential, 0) } == 0 {
-        return Err("keychainUnavailable");
-    }
-    Ok(())
+    let vault = PasswordVault::new().map_err(|_| "keychainUnavailable")?;
+    let secret = HSTRING::from(token);
+    let credential =
+        PasswordCredential::CreatePasswordCredential(&resource(), &account(server, name), &secret)
+            .map_err(|_| "keychainUnavailable")?;
+    vault.Add(&credential).map_err(|_| "keychainUnavailable")
 }
 
 pub fn remove(server: &str, name: &str) -> Result<()> {
-    unsafe {
-        if CredDeleteW(target(server, name).as_ptr(), CRED_TYPE_GENERIC, 0) != 0
-            || GetLastError() == ERROR_NOT_FOUND
-        {
-            Ok(())
-        } else {
-            Err("keychainUnavailable")
-        }
+    let vault = PasswordVault::new().map_err(|_| "keychainUnavailable")?;
+    match vault.Retrieve(&resource(), &account(server, name)) {
+        Ok(credential) => match vault.Remove(&credential) {
+            Ok(()) => Ok(()),
+            Err(error) if is_not_found(&error) => Ok(()),
+            Err(_) => Err("keychainUnavailable"),
+        },
+        Err(error) if is_not_found(&error) => Ok(()),
+        Err(_) => Err("keychainUnavailable"),
     }
 }
 
-pub fn prompt(language: &str, name: &str) -> Result<Option<Zeroizing<String>>> {
+pub fn prompt(
+    window: Option<&tauri::WebviewWindow>,
+    language: &str,
+    name: &str,
+) -> Result<Option<Zeroizing<String>>> {
     let (title, message) = match (language == "ru", name == "@managed-session") {
         (true, true) => (
             "Код приглашения",
@@ -97,45 +92,134 @@ pub fn prompt(language: &str, name: &str) -> Result<Option<Zeroizing<String>>> {
             ),
         ),
     };
+    let parent: HWND = window
+        .and_then(|win| win.hwnd().ok())
+        .map_or(null_mut(), |hwnd| hwnd.0);
     let title = wide(title);
     let message = wide(&message);
     let ui = CREDUI_INFOW {
         cbSize: size_of::<CREDUI_INFOW>() as u32,
+        hwndParent: parent,
         pszMessageText: message.as_ptr(),
         pszCaptionText: title.as_ptr(),
-        ..Default::default()
+        hbmBanner: null_mut(),
     };
-    let mut user = [0; 257];
-    user[..5].copy_from_slice(&wide("Relay")[..5]);
-    let mut password = Zeroizing::new([0u16; 257]);
-    let mut save = 0;
-    let status = unsafe {
-        CredUIPromptForCredentialsW(
-            &ui,
-            wide(SERVICE).as_ptr(),
-            null(),
+
+    let prefilled_user = wide("Relay");
+    let empty_password = wide("");
+    let mut in_size = 0u32;
+    unsafe {
+        CredPackAuthenticationBufferW(
             0,
-            user.as_mut_ptr(),
-            user.len() as u32,
-            password.as_mut_ptr(),
-            password.len() as u32,
-            &mut save,
-            CREDUI_FLAGS_GENERIC_CREDENTIALS
-                | CREDUI_FLAGS_ALWAYS_SHOW_UI
-                | CREDUI_FLAGS_DO_NOT_PERSIST,
+            prefilled_user.as_ptr(),
+            empty_password.as_ptr(),
+            null_mut(),
+            &mut in_size,
+        );
+    }
+    let mut in_buf = vec![0u8; in_size as usize];
+    let has_in = in_size > 0
+        && unsafe {
+            CredPackAuthenticationBufferW(
+                0,
+                prefilled_user.as_ptr(),
+                empty_password.as_ptr(),
+                in_buf.as_mut_ptr(),
+                &mut in_size,
+            ) != 0
+        };
+
+    let mut auth_package = 0u32;
+    let mut out_buf: *mut c_void = null_mut();
+    let mut out_size = 0u32;
+    let mut save_flag = 0;
+    let status = unsafe {
+        CredUIPromptForWindowsCredentialsW(
+            &ui,
+            0,
+            &mut auth_package,
+            if has_in {
+                in_buf.as_ptr().cast()
+            } else {
+                null()
+            },
+            if has_in { in_size } else { 0 },
+            &mut out_buf,
+            &mut out_size,
+            &mut save_flag,
+            CREDUIWIN_GENERIC,
         )
     };
-    match status {
-        0 => {
-            let end = password
-                .iter()
-                .position(|&item| item == 0)
-                .ok_or("invalidToken")?;
-            Ok(Some(Zeroizing::new(
-                String::from_utf16(&password[..end]).map_err(|_| "invalidToken")?,
-            )))
+    if status == ERROR_CANCELLED {
+        if !out_buf.is_null() {
+            unsafe {
+                std::slice::from_raw_parts_mut(out_buf.cast::<u8>(), out_size as usize).zeroize();
+                CoTaskMemFree(out_buf);
+            }
         }
-        ERROR_CANCELLED => Ok(None),
-        _ => Err("nativeDialog"),
+        return Ok(None);
+    }
+    if status != 0 || out_buf.is_null() {
+        if !out_buf.is_null() {
+            unsafe {
+                std::slice::from_raw_parts_mut(out_buf.cast::<u8>(), out_size as usize).zeroize();
+                CoTaskMemFree(out_buf);
+            }
+        }
+        return Err("nativeDialog");
+    }
+
+    let mut user = Zeroizing::new([0u16; 257]);
+    let mut domain = Zeroizing::new([0u16; 257]);
+    let mut password = Zeroizing::new([0u16; 257]);
+    let mut user_len = user.len() as u32;
+    let mut domain_len = domain.len() as u32;
+    let mut password_len = password.len() as u32;
+    let unpacked = unsafe {
+        let ok = CredUnPackAuthenticationBufferW(
+            0,
+            out_buf,
+            out_size,
+            user.as_mut_ptr(),
+            &mut user_len,
+            domain.as_mut_ptr(),
+            &mut domain_len,
+            password.as_mut_ptr(),
+            &mut password_len,
+        );
+        std::slice::from_raw_parts_mut(out_buf.cast::<u8>(), out_size as usize).zeroize();
+        CoTaskMemFree(out_buf);
+        ok != 0
+    };
+    if !unpacked {
+        return Err("nativeDialog");
+    }
+    let end = password
+        .iter()
+        .position(|&item| item == 0)
+        .ok_or("invalidToken")?;
+    Ok(Some(Zeroizing::new(
+        String::from_utf16(&password[..end]).map_err(|_| "invalidToken")?,
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn password_vault_round_trip() {
+        let server = "https://relay-ci.invalid";
+        let name = "ci-test";
+        let token = "A".repeat(43);
+
+        save(server, name, &token).expect("save token");
+        let loaded = read(server, name).expect("read token");
+        assert_eq!(loaded.as_str(), token);
+
+        remove(server, name).expect("remove token");
+        assert_eq!(read(server, name).unwrap_err(), "tokenRequired");
+        remove(server, name).expect("remove missing token is ok");
     }
 }

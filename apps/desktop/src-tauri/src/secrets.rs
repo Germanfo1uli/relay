@@ -74,7 +74,11 @@ fn valid_token(token: &str) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub fn prompt(language: &str, name: &str) -> Result<Option<Zeroizing<String>>> {
+pub fn prompt(
+    _window: Option<&tauri::WebviewWindow>,
+    language: &str,
+    name: &str,
+) -> Result<Option<Zeroizing<String>>> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSSecureTextField};
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};

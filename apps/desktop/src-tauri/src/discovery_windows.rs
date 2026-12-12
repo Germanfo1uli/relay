@@ -1,38 +1,40 @@
 use super::{BTreeMap, Result, Service};
 use std::io;
 use std::ptr::null_mut;
-use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_INSUFFICIENT_BUFFER, INVALID_HANDLE_VALUE,
-};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
 };
 use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 
 pub(super) fn listeners() -> Result<BTreeMap<u16, Service>> {
-    let names = process_names();
+    let mut names = BTreeMap::new();
     let mut result = BTreeMap::new();
     let mut add = |pid, network_port: u32| {
         let port = u16::from_be(network_port as u16);
-        let process = names.get(&pid).map(String::as_str).unwrap_or("HTTP");
-        if port == 0
-            || pid <= 4
-            || matches!(
-                process.to_ascii_lowercase().as_str(),
-                "system"
-                    | "svchost"
-                    | "services"
-                    | "lsass"
-                    | "wininit"
-                    | "relay-desktop"
-                    | "relay-agent"
-                    | "relay-gateway"
-                    | "cloudflared"
-            )
-        {
+        if port == 0 || pid <= 4 {
+            return;
+        }
+        let process = names
+            .entry(pid)
+            .or_insert_with(|| query_process_name(pid))
+            .as_str();
+        if matches!(
+            process.to_ascii_lowercase().as_str(),
+            "system"
+                | "svchost"
+                | "services"
+                | "lsass"
+                | "wininit"
+                | "relay-desktop"
+                | "relay-agent"
+                | "relay-gateway"
+                | "cloudflared"
+                | "relay-cloudflared"
+        ) {
             return;
         }
         result.entry(port).or_insert_with(|| Service {
@@ -107,36 +109,37 @@ fn table<Row: Copy>(family: u32) -> io::Result<Vec<Row>> {
     ))
 }
 
-fn process_names() -> BTreeMap<u32, String> {
-    let mut names = BTreeMap::new();
+fn query_process_name(pid: u32) -> String {
     unsafe {
-        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if snapshot == INVALID_HANDLE_VALUE {
-            return names;
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return "HTTP".to_owned();
         }
-        let mut row = PROCESSENTRY32W {
-            dwSize: size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
+        let mut buffer = vec![0u16; 1024];
+        let mut size = buffer.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size) != 0;
+        CloseHandle(handle);
+        if !ok || size == 0 {
+            return "HTTP".to_owned();
+        }
+        let full = String::from_utf16_lossy(&buffer[..size as usize]);
+        let file_name = full.rsplit(['\\', '/']).next().unwrap_or(&full);
+        let stem = if file_name.len() > 4
+            && file_name[file_name.len() - 4..].eq_ignore_ascii_case(".exe")
+        {
+            &file_name[..file_name.len() - 4]
+        } else {
+            file_name
         };
-        let mut next = Process32FirstW(snapshot, &mut row);
-        while next != 0 {
-            let end = row
-                .szExeFile
-                .iter()
-                .position(|&item| item == 0)
-                .unwrap_or(row.szExeFile.len());
-            let name = String::from_utf16_lossy(&row.szExeFile[..end]);
-            let stem = name.strip_suffix(".exe").unwrap_or(&name);
-            names.insert(
-                row.th32ProcessID,
-                stem.chars()
-                    .filter(|ch| !ch.is_control())
-                    .take(72)
-                    .collect(),
-            );
-            next = Process32NextW(snapshot, &mut row);
+        let cleaned: String = stem
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(72)
+            .collect();
+        if cleaned.is_empty() {
+            "HTTP".to_owned()
+        } else {
+            cleaned
         }
-        CloseHandle(snapshot);
     }
-    names
 }
