@@ -37,7 +37,7 @@ pub fn read(server: &str, name: &str) -> Result<Zeroizing<String>> {
         })?;
     let _ = credential.RetrievePassword();
     let raw = credential.Password().map_err(|_| "keychainUnavailable")?;
-    let token = Zeroizing::new(String::from_utf16(raw.as_wide()).map_err(|_| "invalidToken")?);
+    let token = Zeroizing::new(String::from_utf16(&raw).map_err(|_| "invalidToken")?);
     validate(&token)?;
     Ok(token)
 }
