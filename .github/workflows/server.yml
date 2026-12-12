@@ -228,7 +228,7 @@ jobs:
             -e RELAY_CONTROL_HOST=control.example.test \
             -e RELAY_PUBLIC_DOMAIN=tunnels.example.test \
             -e RELAY_ACME_EMAIL=ci@example.test \
-            -e CLOUDFLARE_API_TOKEN=ci-validation-placeholder-token \
+            -e CLOUDFLARE_API_TOKEN=0000000000000000000000000000000000000000 \
             -v "$PWD/infra/cloud/Caddyfile:/etc/caddy/Caddyfile:ro" \
             relay-cloud-edge:ci-validate \
             validate --config /etc/caddy/Caddyfile --adapter caddyfile
