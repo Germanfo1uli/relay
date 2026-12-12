@@ -9,14 +9,26 @@ import (
 	"testing"
 )
 
-func TestPackRejectsHiddenFiles(t *testing.T) {
+func TestPackSkipsFolderMetadataAndRejectsOtherHiddenFiles(t *testing.T) {
 	folder := t.TempDir()
 	if err := os.WriteFile(filepath.Join(folder, "index.html"), []byte("<title>fixture</title>"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	for _, name := range []string{".DS_Store", "Thumbs.db", "desktop.ini"} {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte("folder metadata"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var output bytes.Buffer
 	if err := Pack(t.Context(), folder, &output); err != nil {
 		t.Fatal(err)
+	}
+	archive, err := zip.NewReader(bytes.NewReader(output.Bytes()), int64(output.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(archive.File) != 1 || archive.File[0].Name != "index.html" {
+		t.Fatal("folder metadata was included in the archive")
 	}
 	if _, err := Snapshot(t.Context(), t.TempDir(), "owner", "release", bytes.NewReader(output.Bytes())); err != nil {
 		t.Fatal(err)

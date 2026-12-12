@@ -46,26 +46,22 @@ func Handler(storage, account, site string, release Release) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		file, err := root.Open(name)
+		file, info, err := openAsset(root, name)
 		if err != nil && path.Ext(name) == "" {
-			if page, pageErr := root.Open(name + ".html"); pageErr == nil {
-				name, file, err = name+".html", page, nil
+			if page, pageInfo, pageErr := openAsset(root, name+".html"); pageErr == nil {
+				name, file, info, err = name+".html", page, pageInfo, nil
 			}
 		}
 		if err != nil && spa && path.Ext(name) == "" && strings.Contains(r.Header.Get("Accept"), "text/html") {
 			name = "index.html"
-			file, err = root.Open(name)
+			file, info, err = openAsset(root, name)
 		}
 		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
 		defer file.Close()
-		info, err := file.Stat()
-		if err != nil || !info.Mode().IsRegular() {
-			http.NotFound(w, r)
-			return
-		}
+
 		ext := strings.ToLower(path.Ext(name))
 		kind, allowed := assetMIME(name)
 		if !allowed || (ext == "" && !validPNGHeader(file)) {
@@ -83,4 +79,17 @@ func Handler(storage, account, site string, release Release) http.Handler {
 		}
 		http.ServeContent(w, r, name, info.ModTime(), file)
 	})
+}
+
+func openAsset(root *os.Root, name string) (*os.File, os.FileInfo, error) {
+	file, err := root.Open(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := file.Stat()
+	if err == nil && info.Mode().IsRegular() {
+		return file, info, nil
+	}
+	_ = file.Close()
+	return nil, nil, os.ErrNotExist
 }

@@ -140,3 +140,41 @@ func TestServeOriginalMetadataAfterUpdateAndRollback(t *testing.T) {
 		}
 	}
 }
+
+func TestServeFlatNextPageWithMatchingSegmentDirectory(t *testing.T) {
+	storage := t.TempDir()
+	folder := t.TempDir()
+	if err := os.Mkdir(filepath.Join(folder, "auth"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"index.html":           "<title>Home</title>",
+		"auth.html":            "<title>Auth</title>",
+		"auth/__next.auth.txt": "next payload",
+	} {
+		if err := os.WriteFile(filepath.Join(folder, filepath.FromSlash(name)), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var output bytes.Buffer
+	if err := Pack(t.Context(), folder, &output); err != nil {
+		t.Fatal(err)
+	}
+	version, err := Snapshot(t.Context(), storage, "owner", "site", &output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := Handler(storage, "owner", "site", func(context.Context, string, string) (string, bool, error) {
+		return version, false, nil
+	})
+	for path, content := range map[string]string{
+		"/auth?mode=register":   "<title>Auth</title>",
+		"/auth/__next.auth.txt": "next payload",
+	} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusOK || response.Body.String() != content {
+			t.Fatalf("%s: got HTTP %d with body %q", path, response.Code, response.Body.String())
+		}
+	}
+}

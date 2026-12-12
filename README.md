@@ -1,6 +1,6 @@
 # Relay
 
-**Relay 0.6.1** · [Установка и первый запуск](DESKTOP.md) · [Windows](WINDOWS.md) · [Подробности о хостинге](HOSTING.md)
+**Relay 0.6.2** · [Установка и первый запуск](DESKTOP.md) · [Windows](WINDOWS.md) · [Подробности о хостинге](HOSTING.md)
 
 Relay публикует локальные сайты по HTTPS. Relay Cloud работает в режиме пилота по приглашениям. Собственный Gateway можно развернуть отдельно. [Инструкция для оператора](DEPLOYMENT.md)
 

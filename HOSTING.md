@@ -1,4 +1,4 @@
-# Публикация сайтов в Relay 0.6.1
+# Публикация сайтов в Relay 0.6.2
 
 ## Relay Desktop и Relay Cloud
 

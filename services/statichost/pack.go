@@ -50,6 +50,12 @@ func PackWithReport(ctx context.Context, folder string, dst io.Writer, report Pa
 		if name == "." {
 			return nil
 		}
+		if entry.Type().IsRegular() {
+			switch strings.ToLower(entry.Name()) {
+			case ".ds_store", "thumbs.db", "desktop.ini":
+				return nil
+			}
+		}
 		entries++
 		if entries > maxEntries {
 			return assetError("file_validation", name, "entry_limit", "", "reduce_output")
