@@ -30,14 +30,43 @@ try {
     const errors = [];
     page.on("pageerror", e => errors.push(e.message));
     await page.addInitScript(legacyGateway => {
-      const fixture = { legacyGateway, managed: false, port: 0, stalePreview: true, cancelPicker: true, sites: [], nextSource: false, needsServer: false, calls: [], handlers: new Map(), next: 0 };
+      const fixture = { legacyGateway, managed: false, account: null, port: 0, stalePreview: true, cancelPicker: true, sites: [], nextSource: false, needsServer: false, diagnostics: false, calls: [], handlers: new Map(), next: 0 };
+      if (sessionStorage.getItem("saved-invitation")) {
+        Object.assign(fixture, { managed: true, accountRequired: true });
+        sessionStorage.removeItem("saved-invitation");
+      }
+      fixture.domains = [
+        { name: "admin-site", label: "Admin site", kind: "static", owner: "demo-admin", url: "https://admin-demo.relayhost.online", own: true, active: true, disabled: false },
+        { name: "remote-test-site", label: "User site", kind: "live", owner: "demo-user", url: "https://user-remote.relayhost.online", own: false, active: true, disabled: false },
+      ];
       const gateway = { server: "", resolveLoopback: false, caFile: "" };
+      const stamp = Date.now();
+      const fixtureHealth = { state: "online", code: null, checkedAt: stamp };
+      const fixtureActivity = [
+        { tunnel: "site-43222-fixture", phase: "connected", at: stamp, code: null },
+        { tunnel: "unpublished", phase: "error", at: stamp, code: "agentSpawn" },
+      ];
+      const fixtureQuick = [{
+        port: 43224, status: "published", publicUrl: "https://quick.trycloudflare.com", code: null,
+        httpStatus: 200, active: true, published: true, checks: 1, provider: "cloudflare", startedAt: stamp - 20000,
+        traffic: [], paused: false, expiresAt: null, health: { checked: 5, failed: 0, limited: false },
+      }];
       const snapshot = () => ({
-        settings: { gateway, managedGateway: fixture.managed, theme: legacyGateway ? "light" : "dark", language: "en", paletteKey: "k",
+        accountRequired: Boolean(fixture.accountRequired),
+        settings: { gateway: fixture.diagnostics ? { ...gateway, server: "https://relayhost.ru" } : gateway, managedGateway: fixture.managed, account: fixture.account, theme: legacyGateway ? "light" : "dark", language: fixture.russian ? "ru" : "en", paletteKey: "k",
           keepRunning: true, notifications: false, discoverOnOpen: false },
         tunnels: [{ id: 8, server: "", port: 43222, name: "site-43222-fixture", label: "Existing site",
-          hasToken: true, projectId: null, status: { phase: "stopped", publicUrl: null, code: null, connectedAt: null } }], projects: [], activity: [], quick: [],
-        health: { state: "unchecked", code: null, checkedAt: null }, startedAt: Date.now(),
+          hasToken: true, projectId: null, published: fixture.diagnostics, status: fixture.diagnostics
+            ? { phase: "connected", publicUrl: "https://site-fixture.relayhost.online", code: null, connectedAt: stamp - 72000 }
+            : { phase: "stopped", publicUrl: null, code: null, connectedAt: null } },
+          ...(fixture.diagnostics ? [
+            { id: 9, server: "", port: 43225, name: "unpublished", label: "Unpublished attempt",
+              hasToken: true, projectId: null, published: false, status: { phase: "error", publicUrl: null, code: "agentSpawn", connectedAt: null } },
+            { id: 10, server: "", port: 43226, name: "stopped-site", label: "Stopped site",
+              hasToken: true, projectId: null, published: true, status: { phase: "stopped", publicUrl: null, code: null, connectedAt: null } },
+          ] : [])],
+        projects: [], activity: fixture.diagnostics ? fixtureActivity : [], quick: fixture.diagnostics ? fixtureQuick : [],
+        health: fixture.diagnostics ? fixtureHealth : { state: "unchecked", code: null, checkedAt: null }, startedAt: stamp,
       });
       window.hostingFixture = fixture;
       window.isTauri = true;
@@ -55,7 +84,26 @@ try {
           const input = args?.input;
           switch (command) {
           case "snapshot": return snapshot();
-          case "managed_sign_in": fixture.managed = args.defaultCloud; return true;
+          case "managed_sign_in": fixture.managed = true; return true;
+          case "account_sign_in":
+            if (args.password !== "fixture-password") throw "invalidCredentials";
+            fixture.account = { login: args.login, role: args.login === "demo-admin" ? "admin" : "user",
+              maxLive: args.login === "demo-admin" ? null : 1 };
+            fixture.managed = true;
+            return null;
+          case "admin_domains":
+            if (fixture.account?.role !== "admin") throw "adminRequired";
+            if (args.action === "delete") fixture.domains = fixture.domains.filter(domain => domain.name !== args.name);
+            if (args.action === "disable" || args.action === "enable") {
+              const domain = fixture.domains.find(domain => domain.name === args.name);
+              domain.disabled = args.action === "disable";
+              domain.active = !domain.disabled;
+            }
+            return fixture.domains;
+          case "account_sign_out": fixture.account = null; fixture.managed = false; return null;
+          case "account_tunnels": return fixture.account?.role === "user" ? [{
+            name: "remote-test-site", active: true, published: true, url: "https://user-remote.relayhost.online",
+          }] : [];
           case "hosting_folder":
             if (fixture.cancelPicker) {
               fixture.cancelPicker = false;
@@ -67,7 +115,17 @@ try {
                 script: "build", command: "next build", digest: "d".repeat(64) }
             : { directory: args.folder, output: args.folder, framework: "vite", mode: "static" };
           case "managed_publish": return 8;
-          case "local_services": return [];
+          case "check_gateway": return fixtureHealth;
+          case "local_services": return fixture.diagnostics ? [
+            { port: 43222, process: "node", pid: 5216, framework: "Next.js", hint: "header" },
+            { port: 49000, process: "Vite dev", pid: 5217, framework: "Vite", hint: "header" },
+            { port: 6463, process: "Discord", pid: 5218, framework: null, hint: null },
+            { port: 11434, process: "Ollama", pid: 5219, framework: null, hint: null },
+          ] : [];
+          case "local_origin_health": return [
+            { port: 43222, status: 200, responseMs: 7, checkedAt: stamp },
+            { port: 43224, status: null, responseMs: null, checkedAt: stamp },
+          ];
           case "preview_plan": return { directory: "/fixture/dist", framework: "vite", manager: "npm", buildScript: "vite build", digest: "a".repeat(64) };
           case "preview_status": return { status: fixture.port ? "ready" : fixture.stalePreview ? "error" : "idle", port: fixture.port, code: fixture.stalePreview ? "previewFailed" : "" };
           case "preview_run":
@@ -124,6 +182,7 @@ try {
     await page.screenshot({ path: joinPath("overview", width) });
     await page.getByRole("button", { name: "Permanent Hosting" }).click();
     await page.getByRole("dialog").getByRole("button", { name: "Connect Relay Cloud" }).click();
+    await page.getByRole("dialog", { name: "Relay account" }).getByRole("button", { name: "Use a pilot invitation" }).click();
     if (width !== 700) await page.evaluate(() => { window.hostingFixture.nextSource = true; });
     await page.getByRole("button", { name: "Choose folder" }).click();
     await page.getByRole("textbox", { name: "Site address" }).fill("portfolio");
@@ -187,8 +246,120 @@ try {
     const live = await page.evaluate(() => window.hostingFixture.calls.find(call => call.command === "managed_publish").args);
     assert.equal(live.port, width === 700 ? 43223 : 43222);
     assert.equal(live.address, width === 700 ? undefined : "desired-live");
+    await page.getByRole("dialog").waitFor({ state: "hidden" });
+    assert.equal(await page.locator(".side-gateway").count(), 0);
+    await page.getByRole("navigation").getByRole("button", { name: "Diagnostics" }).click();
+    await page.getByRole("heading", { name: "Diagnostics", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Set up Gateway" }).waitFor();
+    await page.getByText("No published sites yet", { exact: true }).waitFor();
+    await page.evaluate(() => {
+      Object.assign(window.hostingFixture, {
+        diagnostics: true, port: 43127,
+        sites: [{ name: "static-portfolio", label: "Cloud portfolio", url: "https://portfolio.relayhost.online", version: "b".repeat(64), versions: [], spa: false }],
+      });
+    });
+    const refresh = page.getByRole("button", { name: "Refresh", exact: true });
+    await refresh.press("Enter");
+    const list = page.locator(".diagnostic-list").getByRole("list", { name: "Published sites", exact: true });
+    const liveRow = list.getByRole("listitem").filter({ hasText: "Existing site" });
+    await liveRow.getByText("HTTP 200", { exact: true }).waitFor();
+    await liveRow.getByText("7 ms", { exact: true }).waitFor();
+    await list.getByRole("listitem").filter({ hasText: "Cloudflare" }).getByText("No response", { exact: true }).waitFor();
+    await list.getByRole("listitem").filter({ hasText: "Cloud portfolio" }).getByText("Hosted", { exact: true }).waitFor();
+    await list.getByRole("listitem").filter({ hasText: "Stopped site" }).getByText("Stopped", { exact: true }).waitFor();
+    assert.equal(await list.getByRole("listitem").count(), 4);
+    for (const unrelated of ["Discord", "Ollama", "Vite dev", "Optimized Preview", "Unpublished attempt"]) {
+      assert.equal(await list.getByText(unrelated, { exact: true }).count(), 0, unrelated);
+    }
+    assert.equal(await page.evaluate(() => window.hostingFixture.calls.filter(call => call.command === "local_services").length), 0);
+    assert.equal(await page.locator(".diagnostic-running dd").textContent(), "3");
+    assert.equal(await page.locator(".diagnostic-attention dd").textContent(), "1");
+    await page.getByText("Recent activity", { exact: true }).click();
+    const activity = page.getByRole("list", { name: "Recent activity" });
+    await activity.getByText("Existing site", { exact: true }).waitFor();
+    assert.equal(await activity.getByRole("listitem").count(), 1);
+    await page.locator(".main-pane").evaluate(pane => { pane.scrollTop = 0; });
+    await page.screenshot({ path: joinPath("diagnostics", width) });
+    assert.equal(await page.locator(".main-pane").evaluate(pane => pane.scrollWidth <= pane.clientWidth), true);
+    if (width === 700) {
+      await page.evaluate(() => { window.hostingFixture.russian = true; });
+      await refresh.press("Enter");
+      await page.getByRole("heading", { name: "Диагностика", exact: true }).waitFor();
+      await page.setViewportSize({ width: 390, height: 844 });
+      assert.equal(await page.locator(".main-pane").evaluate(pane => pane.scrollWidth <= pane.clientWidth), true);
+      await page.screenshot({ path: joinPath("diagnostics", 390) });
+    }
+    if (width === 1180) {
+      await page.evaluate(() => sessionStorage.setItem("saved-invitation", "1"));
+      await page.reload();
+      const login = page.getByRole("region", { name: "Sign in to Relay" });
+      await login.waitFor();
+      assert.equal(await page.getByRole("navigation").count(), 0);
+      await login.getByRole("button", { name: "Continue with your saved invitation" }).click();
+      await page.locator(".rail-bottom").getByRole("button", { name: "Profile", exact: true }).click();
+      await page.getByRole("region", { name: "Profile", exact: true })
+        .getByText("You are connected with a pilot invitation.").waitFor();
+      await page.getByRole("navigation").getByRole("button", { name: "Diagnostics", exact: true }).click();
+      await page.evaluate(() => {
+        Object.assign(window.hostingFixture, { managed: false, diagnostics: false, accountRequired: true });
+      });
+      await refresh.press("Enter");
+      await login.waitFor();
+      assert.equal(await page.getByRole("navigation").count(), 0);
+      assert.equal(await page.getByRole("dialog").count(), 0);
+      await page.setViewportSize({width: 390, height: 844});
+      await login.getByRole("button", { name: "Register", exact: true }).click();
+      await login.getByRole("textbox", { name: "Login" }).fill("demo-user");
+      await login.getByLabel("Password", { exact: true }).fill("fixture-password");
+      await login.getByRole("button", { name: "Create account" }).press("Enter");
+      await page.getByRole("heading", { name: "Overview", exact: true }).waitFor();
+      await welcome.getByRole("button", { name: "Skip the guide" }).click();
+      assert.equal(await page.getByRole("navigation").getByRole("button", { name: "Domains" }).count(), 0);
+      await page.getByRole("button", { name: /Permanent Hosting Administrators only/ }).click();
+      await page.getByRole("dialog", { name: "Available on a higher plan" }).getByRole("button", { name: "Got it" }).click();
+      const profileButton = page.locator(".rail-bottom").getByRole("button", { name: "Profile", exact: true });
+      assert.equal(await page.locator(".rail-bottom button").evaluateAll(buttons => buttons.map(button => button.getAttribute("aria-label")).join(",")), "Profile,Settings");
+      await profileButton.click();
+      const profile = page.getByRole("region", { name: "Profile", exact: true });
+      await profile.getByText("Included with your account").waitFor();
+      await profile.locator(".profile-metrics > div").filter({ hasText: "Active website limit" }).locator("dd").getByText("1", { exact: true }).waitFor();
+      assert.equal(await profile.evaluate(element => element.scrollWidth <= element.clientWidth), true);
+      await page.screenshot({path: joinPath("account", 390)});
+      await profile.getByRole("button", { name: "Sign out" }).press("Enter");
+      await login.waitFor();
+      assert.equal(await page.getByRole("navigation").count(), 0);
+      await page.setViewportSize({width, height: 800});
+      await login.getByRole("textbox", { name: "Login" }).fill("demo-admin");
+      await login.getByLabel("Password", { exact: true }).fill("incorrect-password");
+      await login.getByRole("button", { name: "Sign in", exact: true }).press("Enter");
+      await login.getByText(/Check your login and password/).waitFor();
+      await login.getByLabel("Password", { exact: true }).fill("fixture-password");
+      await login.getByRole("button", { name: "Sign in", exact: true }).press("Enter");
+      await page.getByRole("heading", { name: "Overview", exact: true }).waitFor();
+      await welcome.getByRole("button", { name: "Skip the guide" }).click();
+      await page.getByRole("button", { name: "Permanent Hosting", exact: true }).waitFor();
+      assert.equal(await page.getByText("user-remote.relayhost.online", { exact: true }).count(), 0);
+      await profileButton.click();
+      await profile.getByText("Unlimited", { exact: true }).waitFor();
+      await page.screenshot({path: joinPath("account", width)});
+      await page.getByRole("navigation").getByRole("button", { name: "Domains", exact: true }).click();
+      await page.getByRole("list", { name: "My domains" }).getByText("admin-demo.relayhost.online", { exact: true }).waitFor();
+      const userDomain = page.getByRole("list", { name: "User domains" });
+      await userDomain.getByRole("button", { name: "Disable", exact: true }).click();
+      await userDomain.getByText("Disabled", { exact: true }).waitFor();
+      await userDomain.getByRole("button", { name: "Enable access" }).click();
+      await userDomain.getByRole("button", { name: "Disable", exact: true }).waitFor();
+      await profileButton.click();
+      await profile.getByRole("button", { name: "Sign out" }).press("Enter");
+      await login.waitFor();
+      await login.getByRole("textbox", { name: "Login" }).fill("demo-admin");
+      await login.getByLabel("Password", { exact: true }).fill("fixture-password");
+      await login.getByRole("button", { name: "Sign in", exact: true }).press("Enter");
+      await page.getByRole("heading", { name: "Overview", exact: true }).waitFor();
+      assert.equal(await welcome.count(), 0);
+    }
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ width, preview: true, cancelPicker: true, staleErrorHidden: true, spotlight: true, legacyGateway: width === 700, create: true, namedLive: width !== 700, nextSource: width !== 700, update: true, rollback: true, delete: true, ipc: "fixture" }));
+    console.log(JSON.stringify({ width, preview: true, cancelPicker: true, staleErrorHidden: true, spotlight: true, legacyGateway: width === 700, create: true, namedLive: width !== 700, nextSource: width !== 700, update: true, rollback: true, delete: true, diagnostics: true, ipc: "fixture" }));
     await page.close();
   }
 } finally {

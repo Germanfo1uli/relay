@@ -4,7 +4,6 @@ package gateway
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
@@ -31,15 +30,17 @@ import (
 const maxPublicRequests = 256
 
 type Config struct {
-	ControlHost  string
-	PublicDomain string
-	PublicPort   int
-	TrustedProxy netip.Addr
-	Devices      map[string][sha256.Size]byte
-	Cloud        *controlplane.Store
-	Hosting      *controlplane.Hosting
-	SingleTenant bool
-	Logger       *slog.Logger
+	ControlHost     string
+	PublicDomain    string
+	PublicPort      int
+	TrustedProxy    netip.Addr
+	Devices         map[string][sha256.Size]byte
+	Cloud           *controlplane.Store
+	Hosting         *controlplane.Hosting
+	SingleTenant    bool
+	LocalAccounts   bool
+	LocalPublicPort int
+	Logger          *slog.Logger
 }
 
 type Gateway struct {
@@ -57,12 +58,14 @@ type Gateway struct {
 }
 
 type tunnel struct {
-	session  *yamux.Session
-	address  string
-	proxy    *httputil.ReverseProxy
-	requests chan struct{}
-	budget   float64
-	refill   time.Time
+	account       int64
+	deviceSession [sha256.Size]byte
+	session       *yamux.Session
+	address       string
+	proxy         *httputil.ReverseProxy
+	requests      chan struct{}
+	budget        float64
+	refill        time.Time
 }
 
 func New(config Config) (*Gateway, error) {
@@ -75,6 +78,11 @@ func New(config Config) (*Gateway, error) {
 	if config.PublicPort < 1 || config.PublicPort > 65535 {
 		return nil, errors.New("public port must be in 1–65535")
 	}
+	if config.LocalPublicPort != 0 && (!config.LocalAccounts || config.Cloud == nil ||
+		config.LocalPublicPort < 1024 || config.LocalPublicPort > 65535 || config.LocalPublicPort == config.PublicPort) {
+		return nil, errors.New("HTTP preview requires a distinct local accounts port")
+	}
+
 	if config.Cloud == nil && (len(config.Devices) == 0 || len(config.Devices) > 1024) {
 		return nil, errors.New("configure between 1 and 1024 tunnel credentials")
 	}
@@ -82,7 +90,10 @@ func New(config Config) (*Gateway, error) {
 		if len(config.Devices) != 0 || len(config.PublicDomain) > 215 {
 			return nil, errors.New("managed credentials require a separate gateway and a shorter publication domain")
 		}
-		if err := controlplane.CheckDomains(config.ControlHost, config.PublicDomain, config.SingleTenant); err != nil {
+		if config.LocalAccounts && (!strings.HasSuffix(config.ControlHost, ".test") || config.PublicDomain != "relay.localhost" || config.TrustedProxy.IsValid()) {
+			return nil, errors.New("invalid local accounts domains")
+		}
+		if err := controlplane.CheckDomains(config.ControlHost, config.PublicDomain, config.SingleTenant || config.LocalAccounts); err != nil {
 			return nil, err
 		}
 	}
@@ -106,8 +117,9 @@ func New(config Config) (*Gateway, error) {
 	}
 	if config.Cloud != nil {
 		gateway.cloud = &controlplane.API{Store: config.Cloud, Hosting: config.Hosting,
-			PublicURL: func(name string) string { return "https://" + gateway.authority(name+"."+config.PublicDomain) },
+			PublicURL: gateway.publicationURL,
 			Active:    gateway.active, Disconnect: gateway.disconnect,
+			DisconnectSession: gateway.disconnectSession, Registration: !config.SingleTenant,
 		}
 	}
 	return gateway, nil
@@ -194,8 +206,26 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	slot.proxy.ServeHTTP(w, r.WithContext(ctx))
 }
 
+func (g *Gateway) publicationURL(name string) string {
+	host := name + "." + g.config.PublicDomain
+	if g.config.LocalPublicPort != 0 {
+		return "http://" + net.JoinHostPort(host, strconv.Itoa(g.config.LocalPublicPort))
+	}
+	return "https://" + g.authority(host)
+}
+
 func (g *Gateway) requestHost(r *http.Request) (string, bool) {
 	host := r.Host
+	if r.TLS == nil && g.config.LocalPublicPort != 0 {
+		remote, remoteErr := netip.ParseAddrPort(r.RemoteAddr)
+		local, _ := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
+		if remoteErr == nil && remote.Addr().IsLoopback() && local != nil && local.IP.IsLoopback() && local.Port == g.config.LocalPublicPort {
+			name, port, err := net.SplitHostPort(host)
+			name = strings.ToLower(name)
+			return name, err == nil && protocol.IsDomain(name) && port == strconv.Itoa(local.Port) &&
+				strings.HasSuffix(name, "."+g.config.PublicDomain)
+		}
+	}
 	if strings.Contains(host, ":") {
 		var port string
 		var err error
@@ -259,23 +289,38 @@ func (g *Gateway) attach(w http.ResponseWriter, r *http.Request) {
 		invalidCredential(w)
 		return
 	}
-	expected, exists, err := g.credential(r.Context(), name)
-	if err != nil {
-		http.Error(w, "credential store unavailable", http.StatusServiceUnavailable)
+	actual := protocol.TokenDigest(token)
+	account, limited, deviceSession, err := g.attachment(r.Context(), name, actual)
+	if errors.Is(err, controlplane.ErrDenied) {
+		invalidCredential(w)
 		return
 	}
-	actual := protocol.TokenDigest(token)
-	digestMatches := subtle.ConstantTimeCompare(expected[:], actual[:]) == 1
-	if !digestMatches || !exists {
-		invalidCredential(w)
+	if errors.Is(err, controlplane.ErrSuspended) {
+		http.Error(w, "publication disabled", http.StatusLocked)
+		return
+	}
+	if err != nil {
+		http.Error(w, "credential store unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	if r.Header.Get("Sec-WebSocket-Protocol") != protocol.Subprotocol {
 		http.Error(w, "unsupported tunnel protocol", http.StatusBadRequest)
 		return
 	}
-	slot := &tunnel{requests: make(chan struct{}, protocol.StreamsPerTunnel), budget: liveBurst, refill: time.Now()}
+	slot := &tunnel{account: account, requests: make(chan struct{}, protocol.StreamsPerTunnel), budget: liveBurst, refill: time.Now()}
+	if deviceSession {
+		slot.deviceSession = actual
+	}
 	g.mu.Lock()
+	if limited {
+		for _, other := range g.slots {
+			if other.account == account && (other.session == nil || !other.session.IsClosed()) {
+				g.mu.Unlock()
+				http.Error(w, "active host limit reached", http.StatusForbidden)
+				return
+			}
+		}
+	}
 	switch {
 	case g.draining:
 		g.mu.Unlock()
@@ -317,6 +362,9 @@ func (g *Gateway) attach(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(protocol.PublicURLHeader, "https://"+authority)
 	if address != name {
 		w.Header().Set(protocol.PublicAliasHeader, "https://"+publicAuthority)
+	}
+	if g.config.LocalPublicPort != 0 {
+		w.Header().Set(protocol.LocalPublicURLHeader, g.publicationURL(address))
 	}
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{protocol.Subprotocol}})
 	if err != nil {
@@ -380,8 +428,7 @@ func (g *Gateway) attach(w http.ResponseWriter, r *http.Request) {
 	}
 	g.mu.Unlock()
 	if g.cloud != nil {
-		recheck, authorized, err := g.credential(context.Background(), name)
-		if err != nil || !authorized || subtle.ConstantTimeCompare(recheck[:], actual[:]) != 1 {
+		if _, _, _, err := g.attachment(context.Background(), name, actual); err != nil {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -389,6 +436,11 @@ func (g *Gateway) attach(w http.ResponseWriter, r *http.Request) {
 		if latest, err := g.config.Cloud.AddressFor(ctx, controlplane.LiveAddress, name); err != nil || latest != address {
 			return
 		}
+	}
+	if g.cloud != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = g.config.Cloud.MarkPublished(ctx, name)
+		cancel()
 	}
 	_ = readyStream.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	if _, err := io.WriteString(readyStream, protocol.ReadyFrame); err != nil {

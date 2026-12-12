@@ -77,3 +77,13 @@ CREATE TABLE IF NOT EXISTS relay_public_addresses (
 
 CREATE UNIQUE INDEX IF NOT EXISTS relay_public_addresses_publication
     ON relay_public_addresses(kind, publication) WHERE publication IS NOT NULL;
+
+ALTER TABLE relay_accounts ADD COLUMN IF NOT EXISTS role text CHECK (role IN ('user','admin'));
+UPDATE relay_accounts SET role=CASE WHEN (SELECT count(*) FROM relay_accounts)=1 THEN 'admin' ELSE 'user' END
+    WHERE role IS NULL;
+ALTER TABLE relay_accounts ALTER COLUMN role SET DEFAULT 'user';
+ALTER TABLE relay_accounts ALTER COLUMN role SET NOT NULL;
+ALTER TABLE relay_accounts ADD COLUMN IF NOT EXISTS password_hash bytea CHECK (octet_length(password_hash)=48);
+
+ALTER TABLE relay_tunnels ADD COLUMN IF NOT EXISTS published boolean NOT NULL DEFAULT false;
+ALTER TABLE relay_tunnels ADD COLUMN IF NOT EXISTS disabled boolean NOT NULL DEFAULT false;

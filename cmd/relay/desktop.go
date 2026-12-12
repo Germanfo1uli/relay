@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -76,7 +77,7 @@ func runDesktop(ctx context.Context, input io.Reader, output io.Writer) error {
 			return out.Encode(map[string]any{"result": plan})
 		}
 	case "preview-plan", "preview-run":
-		plan, err := planPreview(request.Folder)
+		plan, err := planPreview(ctx, request.Folder)
 		if err != nil {
 			send(desktopEvent{Status: "error", Code: "previewProject"})
 			return nil
@@ -95,11 +96,19 @@ func runDesktop(ctx context.Context, input io.Reader, output io.Writer) error {
 		progress := func(status string, port int) {
 			lock.Lock()
 			defer lock.Unlock()
-			_ = out.Encode(map[string]any{"status": status, "port": port})
+			existingExport := status == "ready-export"
+			if existingExport {
+				status = "ready"
+			}
+			_ = out.Encode(map[string]any{"status": status, "port": port, "existingExport": existingExport})
 		}
 		if err := runPreview(session, plan, 0, os.Stderr, progress); err != nil && session.Err() == nil {
 			lock.Lock()
-			send(desktopEvent{Status: "error", Code: "previewFailed"})
+			code := "previewFailed"
+			if errors.Is(err, errBuildTool) || errors.Is(err, errBuildInstall) || errors.Is(err, errNextSecurity) {
+				code = err.Error()
+			}
+			send(desktopEvent{Status: "error", Code: code})
 			lock.Unlock()
 		}
 		return nil
@@ -132,6 +141,14 @@ func runDesktop(ctx context.Context, input io.Reader, output io.Writer) error {
 				Action: request.Action, Name: request.Name, Label: request.Label, Version: request.StaticVersion, Folder: folder, SPA: request.SPA, Address: request.Address, Kind: request.Kind, Progress: progress,
 			})
 		}
+		if err == nil && request.PlanDigest != "" && filepath.Clean(folder) == filepath.Join(filepath.Clean(request.Folder), "out") {
+			var site map[string]any
+			if json.Unmarshal(value, &site) == nil && site != nil {
+				site["existingExport"] = true
+				value, _ = json.Marshal(site)
+			}
+		}
+
 		frames.Lock()
 		done = true
 		frames.Unlock()
@@ -146,7 +163,8 @@ func runDesktop(ctx context.Context, input io.Reader, output io.Writer) error {
 				Result json.RawMessage `json:"result"`
 			}{Result: value})
 		}
-	case "cloud-enroll", "cloud-allocate", "cloud-revoke", "cloud-signout":
+	case "cloud-enroll", "cloud-allocate", "cloud-revoke", "cloud-signout", "cloud-login", "cloud-register", "cloud-profile", "cloud-tunnels",
+		"cloud-admin-list", "cloud-admin-disable", "cloud-admin-enable", "cloud-admin-delete":
 		reply, err := agent.Managed(ctx, request.Server, request.CAFile, request.ResolveLoopback,
 			request.Action, request.Token, request.Name, request.Address)
 		if err != nil {
@@ -227,6 +245,8 @@ func desktopError(detail string) string {
 		return ""
 	case strings.Contains(detail, "401"):
 		return "unauthorized"
+	case strings.Contains(detail, "HTTP 403"):
+		return "hostLimit"
 	case strings.Contains(detail, "409"):
 		return "nameInUse"
 	case strings.Contains(detail, "429"):

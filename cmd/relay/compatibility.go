@@ -218,7 +218,21 @@ func buildStatic(ctx context.Context, dir, digest string) (output string, cleanu
 	build, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
 	if plan.Framework == "next" {
-		return buildNextExport(build, plan, manager)
+		output, cleanup, err := buildNextExport(build, plan, manager)
+		if !errors.Is(err, errNextSecurity) {
+			return output, cleanup, err
+		}
+		// The attempted build failed. Only the original, complete export is eligible.
+		root, readyErr := openNextPreviewExport(plan.Directory)
+		if readyErr != nil {
+			return "", noCleanup, err
+		}
+		_ = root.Close()
+		output = filepath.Join(plan.Directory, "out")
+		if err := statichost.Pack(build, output, io.Discard); err != nil {
+			return "", noCleanup, err
+		}
+		return output, noCleanup, nil
 	}
 	if err := previewProcess(build, io.Discard, plan.Directory, manager, "run", plan.Script); err != nil {
 		return "", noCleanup, errStaticBuild

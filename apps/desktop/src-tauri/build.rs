@@ -9,6 +9,7 @@ const COMMANDS: &[&str] = &[
     "stop_tunnel",
     "link_action",
     "local_services",
+    "local_origin_health",
     "save_project",
     "delete_project",
     "set_membership",
@@ -23,6 +24,11 @@ const COMMANDS: &[&str] = &[
     "quick_link",
     "quick_recording",
     "managed_sign_in",
+    "account_sign_in",
+    "account_sign_out",
+    "account_tunnels",
+    "account_link",
+    "admin_domains",
     "managed_publish",
     "hosting_action",
     "hosting_folder",
@@ -35,6 +41,16 @@ const COMMANDS: &[&str] = &[
 ];
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=RELAY_CLOUD_URL");
+    println!("cargo:rerun-if-env-changed=RELAY_CLOUD_CA_FILE");
+    let test_cloud = std::env::var_os("CARGO_FEATURE_QA_CAPTURE").is_some()
+        || std::env::var_os("CARGO_FEATURE_LOCAL_TEST_CLOUD").is_some();
+    let test_url = std::env::var("RELAY_CLOUD_URL")
+        .is_ok_and(|url| url.starts_with("https://accounts.relay.test:"));
+    assert!(
+        test_cloud || (!test_url && std::env::var_os("RELAY_CLOUD_CA_FILE").is_none()),
+        "Local Relay Cloud configuration requires the local-test-cloud or qa-capture feature."
+    );
     let attributes = tauri_build::Attributes::new()
         .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS));
     tauri_build::try_build(attributes).expect("Relay Tauri configuration");

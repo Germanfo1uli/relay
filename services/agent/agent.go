@@ -106,7 +106,7 @@ func (a *Agent) serve(ctx context.Context, report func(Event)) (time.Duration, b
 	if err != nil {
 		if response != nil {
 			status := response.StatusCode
-			retry := status == http.StatusConflict || status == http.StatusTooManyRequests || status >= 500
+			retry := status == http.StatusConflict || status == http.StatusLocked || status == http.StatusTooManyRequests || status >= 500
 			return 0, retry, fmt.Errorf("gateway rejected attachment (HTTP %d)", status)
 		}
 		var invalidCert *tls.CertificateVerificationError
@@ -131,6 +131,14 @@ func (a *Agent) serve(ctx context.Context, report func(Event)) (time.Duration, b
 		}
 		published = aliasURL
 	}
+	if local := response.Header.Get(protocol.LocalPublicURLHeader); local != "" && a.config.ResolveLoopback {
+		localURL, err := parseLocalPublication(local)
+		if err != nil || localURL.Hostname() != published.Hostname() {
+			return 0, false, errors.New("gateway returned an invalid local publication URL")
+		}
+		published = localURL
+	}
+
 	session, err := protocol.StartSession(ctx, ws, false)
 	if err != nil {
 		return 0, true, err
@@ -169,7 +177,7 @@ func (a *Agent) serve(ctx context.Context, report func(Event)) (time.Duration, b
 	proxy := relayhttp.Proxy(transport, func(request *httputil.ProxyRequest) {
 		request.SetURL(local)
 		request.Out.Header.Set("X-Forwarded-Host", published.Host)
-		request.Out.Header.Set("X-Forwarded-Proto", "https")
+		request.Out.Header.Set("X-Forwarded-Proto", published.Scheme)
 		relayhttp.HMRRequest(logger, "agent_to_origin", request.Out)
 	})
 	modify := proxy.ModifyResponse
@@ -226,6 +234,34 @@ func validPublicURL(address, name string) bool {
 		return false
 	}
 	return strings.HasPrefix(public.Hostname(), name+".")
+}
+
+func parseLocalPublication(address string) (*url.URL, error) {
+	origin, err := url.Parse(address)
+	if err != nil || origin.Scheme != "http" {
+		return nil, errors.New("invalid loopback publication")
+	}
+	origin, err = parseHTTPSOrigin("https" + strings.TrimPrefix(address, "http"))
+	if err != nil {
+		return nil, err
+	}
+	label, ok := strings.CutSuffix(origin.Hostname(), ".relay.localhost")
+	if !ok || !protocol.IsLabel(label) || origin.Port() == "" {
+		return nil, errors.New("invalid loopback publication")
+	}
+	origin.Scheme = "http"
+	return origin, nil
+}
+
+func validPublicationURL(address, name string, loopback bool) bool {
+	if validPublicURL(address, name) {
+		return true
+	}
+	if !loopback {
+		return false
+	}
+	origin, err := parseLocalPublication(address)
+	return err == nil && origin.Hostname() == name+".relay.localhost"
 }
 
 func parseHTTPSOrigin(address string) (*url.URL, error) {

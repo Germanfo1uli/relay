@@ -103,7 +103,7 @@ func (h *Hosting) ServePublic(w http.ResponseWriter, r *http.Request, name strin
 	query, cancelQuery := context.WithTimeout(ctx, 2*time.Second)
 	err := h.store.pool.QueryRow(query, `SELECT s.account_id, s.active_version, s.spa
 		FROM relay_hosted_sites s JOIN relay_accounts a ON a.id=s.account_id
-		WHERE s.name=$1 AND NOT s.disabled AND NOT a.disabled
+		WHERE s.name=$1 AND NOT s.disabled AND NOT a.disabled AND a.role='admin'
 		AND COALESCE((SELECT address FROM relay_public_addresses WHERE kind='static' AND publication=s.name), s.name)=$2`,
 		name, strings.ToLower(strings.SplitN(r.Host, ".", 2)[0])).Scan(&account, &version, &spa)
 	cancelQuery()

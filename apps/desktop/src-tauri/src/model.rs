@@ -43,11 +43,21 @@ impl Gateway {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Account {
+    pub login: String,
+    pub role: String,
+    pub max_live: Option<u16>,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub gateway: Gateway,
     pub managed_gateway: bool,
+    pub account: Option<Account>,
+    pub account_gateway: bool,
     pub theme: String,
     pub language: String,
     pub palette_key: String,
@@ -61,6 +71,8 @@ impl Default for Settings {
         Self {
             gateway: Gateway::default(),
             managed_gateway: false,
+            account: None,
+            account_gateway: false,
             theme: "dark".into(),
             language: "ru".into(),
             palette_key: "k".into(),
@@ -97,6 +109,7 @@ pub struct Tunnel {
     pub label: String,
     pub port: u16,
     pub project_id: Option<i64>,
+    pub published: bool,
 }
 
 #[derive(Deserialize)]
@@ -186,6 +199,7 @@ pub struct TunnelView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    pub account_required: bool,
     pub settings: Settings,
     pub tunnels: Vec<TunnelView>,
     pub projects: Vec<Project>,
@@ -219,9 +233,19 @@ pub fn public_link(value: &str, name: &str) -> bool {
     publication_link(value, name, false)
 }
 
+pub fn local_publication_url(url: &Url) -> bool {
+    cfg!(any(feature = "local-test-cloud", feature = "qa-capture"))
+        && url.scheme() == "http"
+        && url.port().is_some_and(|port| port >= 1024)
+        && url
+            .domain()
+            .and_then(|host| host.strip_suffix(".relay.localhost"))
+            .is_some_and(valid_label)
+}
+
 pub fn publication_link(value: &str, name: &str, managed: bool) -> bool {
     Url::parse(value).is_ok_and(|url| {
-        url.scheme() == "https"
+        (url.scheme() == "https" || (managed && local_publication_url(&url)))
             && url.username().is_empty()
             && url.password().is_none()
             && url.path() == "/"
@@ -240,6 +264,7 @@ pub fn safe_code(value: Option<&str>) -> Option<String> {
             code @ ("unauthorized"
             | "nameInUse"
             | "busy"
+            | "hostLimit"
             | "certificate"
             | "invalidConfiguration"
             | "unreachable"),

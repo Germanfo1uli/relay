@@ -44,6 +44,7 @@ strip = true
 lto = "thin"
 
 [features]
+local-test-cloud = []
 qa-capture = ["dep:block2", "dep:objc2-web-kit"]
 
 [target.'cfg(target_os = "macos")'.dependencies.block2]

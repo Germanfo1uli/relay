@@ -1,8 +1,11 @@
+import { AdminDomains } from "./admin-domains";
+import { AccountForm, AccountScreen, Profile } from "./account";
+import { DiagnosticsPage } from "./diagnostics";
 import { Handbook } from "./handbook";
 import { NavigationRail, sectionName } from "./desktop-shell";
 import { liveWebsite, Overview, PublicationSteps, PublicationWizard, PublishedCollection, useHostedSites, usePreviewStatus, WebsiteThumbnail } from "./hosting-dashboard";
 import type { HostedSite, HostingMode, StaticIntent, Website } from "./hosting-dashboard";
-import { activeGuide, firstTour, HostingCoach, loadHostingTour, storeHostingTour, Welcome } from "./onboarding";
+import { activeGuide, firstTour, HostingCoach, loadHostingTour, recordAccountVisit, storeHostingTour, Welcome } from "./onboarding";
 import type { HostingTour } from "./onboarding";
 import { HostingDialog, hostingText } from "./hosting-ui";
 import { SiteAddress, suggestAddress, useAddressCheck } from "./site-address";
@@ -10,20 +13,20 @@ import { invoke } from "@tauri-apps/api/core";
 import { shortcutModifier } from "./platform";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, MouseEvent } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { create } from "zustand";
 import {
   ArrowUpRight, Bell, CircleHelp, Copy, FlaskConical, Globe2, KeyRound,
-  PencilLine, Play, QrCode, RadioTower, Search, Square, Terminal, Trash2,
+  PencilLine, Play, QrCode, Search, Square, Terminal, Trash2,
 } from "lucide-react";
 import { activePhase, api, desktop, initialSnapshot, openLocal, setCompactWindow } from "./api";
-import type { Gateway, Health, Language, Page, Provider, Project, Settings, Theme, Tunnel, TunnelInput } from "./api";
+import type { AdminDomain, Gateway, Health, Language, Page, Provider, Project, Settings, Theme, Tunnel, TunnelInput } from "./api";
 import { demoServices, demoSnapshot } from "./demo";
 import { describe, translate } from "./i18n";
 import type { T } from "./i18n";
 import { Banner, Brand, Button, Dialog, Field, IconButton, QRCode } from "./ui";
 import { getHost, SettingsPage, TunnelForm } from "./views";
-import { GatewayPage, Inspector, ProjectsPage, ResizeHandle, ServicesPage, TunnelsPage } from "./workspace";
+import { Inspector, ProjectsPage, ResizeHandle, ServicesPage, TunnelsPage } from "./workspace";
 import type { TunnelActions } from "./workspace";
 import { Wizard } from "./wizard";
 import { Palette } from "./palette";
@@ -40,7 +43,9 @@ type Modal =
   | { kind: "project"; project?: Project }
   | { kind: "member" | "deleteProject"; project: Project }
   | { kind: "quick-publish"; port: number; managed?: boolean }
-  | { kind: "invite"; port: number }
+  | { kind: "account"; port?: number }
+  | { kind: "upgrade"; feature: "permanent" | "liveLimit" }
+  | { kind: "adminDelete"; domain: AdminDomain }
   | { kind: "quick-qr"; url: string }
   | { kind: "guide" | "erase" | "palette" };
 type Menu = { tunnel: Tunnel; x: number; y: number };
@@ -57,6 +62,7 @@ const useWorkspace = create<{
 }));
 
 export function App() {
+  const queryClient = useQueryClient();
   const page = useWorkspace((workspace) => workspace.page);
   const go = useWorkspace((workspace) => workspace.go);
   const demo = useWorkspace((workspace) => workspace.demo);
@@ -69,7 +75,9 @@ export function App() {
   const [publishPort, setPublishPort] = useState(0);
   const [chooseNewAddress, setChooseNewAddress] = useState(false);
   const [automaticAddress, setAutomaticAddress] = useState(false);
-  const [hostingTour, setHostingTour] = useState(loadHostingTour);
+  const [localTour, setLocalTour] = useState(loadHostingTour);
+  const [accountTour, setAccountTour] = useState<{ owner: string; tour: HostingTour }>();
+  const [welcomeOwner, setWelcomeOwner] = useState("");
   const [providerChoice, setProviderChoice] = useState<Provider | null>(null);
   const providerCheck = useQuery({ queryKey: ["quick-preflight"], queryFn: api.quickPreflight,
     enabled: dialog?.kind === "quick-publish" && !dialog.managed, staleTime: 30_000, retry: false });
@@ -81,6 +89,7 @@ export function App() {
   const [tested, setTested] = useState<Health | null>(null);
   const pane = useRef<HTMLElement>(null);
   const [setupSession, setSetupSession] = useState(false);
+  const [continueWithInvitation, setContinueWithInvitation] = useState(false);
   const [serviceProvider, setServiceProvider] = useState<"default" | "quick" | "gateway">("default");
   const [hosting, setHosting] = useState<"preview" | "permanent" | null>(null);
   const [hostingGuide, setHostingGuide] = useState(false);
@@ -104,22 +113,44 @@ export function App() {
   const q = quickText(lang);
   const hostingCopy = hostingText(lang);
   const configured = Boolean(data.settings.gateway.server);
-  const canPublish = desktop && !demo;
-  const hosted = useHostedSites(canPublish && real.settings.managedGateway && ["home", "tunnels"].includes(page));
+  const account = demo ? null : real.settings.account ?? null;
+  const savedInvitation = Boolean(real.accountRequired) && real.settings.managedGateway && !account;
+  const needsAccount = desktop && !demo && Boolean(real.accountRequired) && !account
+    && !(savedInvitation && continueWithInvitation);
+  const canPublish = desktop && !demo && snapshot.isSuccess && !needsAccount;
+  const allowPermanent = account?.role !== "user";
+  const owner = account ? `${real.settings.gateway.server}|${account.login}` : "";
+  const hostingTour = owner ? (accountTour?.owner === owner ? accountTour.tour : { ...loadHostingTour(owner), paused: true }) : localTour;
+  const showAccountSites = ["home", "tunnels", "overview", "profile"].includes(page);
+  const hosted = useHostedSites(canPublish && allowPermanent && real.settings.managedGateway && showAccountSites, owner);
+  const remote = useQuery({
+    queryKey: ["account-tunnels", owner], queryFn: api.accountTunnels,
+    enabled: canPublish && Boolean(account) && showAccountSites,
+    staleTime: 5000, refetchInterval: 10000, retry: false,
+  });
+  const domains = useQuery({
+    queryKey: ["admin-domains", owner], queryFn: api.adminDomains,
+    enabled: canPublish && account?.role === "admin" && page === "domains", retry: false,
+  });
+  const localTunnels = new Map(data.tunnels.map(tunnel => [tunnel.name, tunnel]));
+  const remoteTunnels = (remote.data ?? []).filter(tunnel => {
+    const local = localTunnels.get(tunnel.name);
+    return tunnel.disabled || (local ? tunnel.active && local.status.phase !== "connected" : tunnel.published || tunnel.active);
+  });
   const previewMetric = usePreviewStatus(canPublish && page === "home");
-  const directSites = hosted.data ?? [];
-  const displayed = demo || !setupSession;
-  const quickMode = desktop && !demo && serviceProvider === "quick";
+  const directSites = allowPermanent && real.settings.managedGateway ? hosted.data ?? [] : [];
+  const displayed = demo || (snapshot.isSuccess && !needsAccount && !setupSession);
+  const quickMode = desktop && !demo && !account && serviceProvider === "quick";
   const managedPublish = dialog?.kind === "quick-publish" && dialog.managed;
   const savedPublication = managedPublish ? real.tunnels.find(item =>
     item.port === publishPort && item.hasToken && item.name.startsWith(`site-${publishPort}-`)) : undefined;
   const keepAddress = Boolean(savedPublication && !chooseNewAddress);
-  const addressCheck = useAddressCheck(dialog?.kind === "domains" || (managedPublish && !keepAddress && !automaticAddress) ? siteAddress : "");
+  const addressCheck = useAddressCheck(dialog?.kind === "domains" || (managedPublish && !keepAddress && !automaticAddress) ? siteAddress : "", real.settings.gateway.server);
   const canPublishAddress = keepAddress || automaticAddress || Boolean(addressCheck.data?.available);
   const tourTunnel = real.tunnels.find(tunnel => tunnel.id === hostingTour.tunnelId && tunnel.status.phase === "connected");
   const tourURL = tourTunnel?.status.publicUrl ?? hostingTour.publication;
   const guideState = hostingTour.step === 3 && tourURL ? { ...hostingTour, step: 4 } : hostingTour;
-  const welcome = desktop && !demo && readyToWelcome(snapshot.isSuccess, configured, hostingTour);
+  const welcome = canPublish && (owner ? welcomeOwner === owner : readyToWelcome(snapshot.isSuccess, configured, hostingTour));
   const selected = page === "tunnels" ? data.tunnels.find((tunnel) => tunnel.id === selectedId) : undefined;
   const proven = new Set(real.quick.filter((run) => run.status === "published" &&
     run.health && run.health.checked > 0 && run.health.failed === 0).map((run) => run.provider));
@@ -131,7 +162,7 @@ export function App() {
   const provider = providerChoice ?? recommended ?? "cloudflare";
   const scanEnabled = real.settings.discoverOnOpen || manualScan;
   const discovery = useQuery({
-    queryKey: ["local-services"], queryFn: api.discover, enabled: desktop && !demo && !!snapshot.data && scanEnabled,
+    queryKey: ["local-services"], queryFn: api.discover, enabled: canPublish && scanEnabled,
     staleTime: 45000, retry: 0,
   });
   const services = demo ? demoServices : discovery.data ?? [];
@@ -200,6 +231,7 @@ export function App() {
     if (demo || !desktop) return;
     if (quickMode) { route("services"); publishQuick(port); return; }
     if (!configured) return;
+    if (account) { open({ kind: "quick-publish", port, managed: true }); return; }
     open({ kind: "tunnel", input: { id: null, name: "", label: "", port, projectId: project ?? null } });
   }
 
@@ -210,6 +242,7 @@ export function App() {
   }
 
   useEffect(() => {
+    if (!displayed) return;
     function shortcuts(event: KeyboardEvent) {
       if (event.key === "Escape" && menu) setMenu(null);
       if ((!event.metaKey && !event.ctrlKey) || event.altKey || event.shiftKey) return;
@@ -238,7 +271,16 @@ export function App() {
     }
     window.addEventListener("keydown", shortcuts);
     return () => window.removeEventListener("keydown", shortcuts);
-  }, [configured, data.settings.paletteKey, demo, dialog, go, quickMode, refetchServices, menu, scanEnabled]);
+  }, [displayed, configured, data.settings.paletteKey, demo, dialog, go, quickMode, refetchServices, menu, scanEnabled]);
+
+  async function refreshDomains() {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["admin-domains", owner] }),
+      queryClient.invalidateQueries({ queryKey: ["account-tunnels", owner] }),
+      queryClient.invalidateQueries({ queryKey: ["hosted-sites", owner] }),
+      refreshSnapshot(),
+    ]);
+  }
 
   async function perform(task: () => Promise<void>, success?: string) {
     setPending(true);
@@ -270,16 +312,60 @@ export function App() {
     if (configured) setServiceProvider("gateway");
     else setSetupSession(true);
   }
-  async function connectCloud() {
-    if (!await api.managedSignIn(true)) return false;
-    setServiceProvider("gateway");
-    await refreshSnapshot();
-    return true;
+  function connectInvitation(port?: number) {
+    void perform(async () => {
+      if (!await api.managedSignIn(!configured)) return;
+      setContinueWithInvitation(true);
+      setServiceProvider("gateway");
+      await refreshSnapshot();
+      if (port) open({ kind: "quick-publish", port, managed: true });
+      else setDialog(null);
+    });
+  }
+
+  function changeAccount(task: () => Promise<void>, port?: number) {
+    void perform(async () => {
+      await task();
+      setContinueWithInvitation(false);
+      queryClient.removeQueries({ queryKey: ["hosted-sites"] });
+      queryClient.removeQueries({ queryKey: ["account-tunnels"] });
+      queryClient.removeQueries({ queryKey: ["admin-domains"] });
+      setSelectedId(null);
+      setRecentPublication(undefined);
+      setMenu(null);
+      setProjectId(null);
+      setStaticSelection(undefined);
+      setHostingGuide(false);
+      setSetupSession(false);
+      setServiceProvider("gateway");
+      const next = await refreshSnapshot();
+      if (next.isError) throw next.error;
+      const nextAccount = next.data?.settings.account;
+      if (owner) recordAccountVisit(owner);
+      if (nextAccount && next.data) {
+        const nextOwner = `${next.data.settings.gateway.server}|${nextAccount.login}`;
+        const firstVisit = recordAccountVisit(nextOwner);
+        setAccountTour({ owner: nextOwner, tour: firstVisit ? firstTour : { ...loadHostingTour(nextOwner), paused: true } });
+        setWelcomeOwner(firstVisit ? nextOwner : "");
+      } else {
+        setAccountTour(undefined);
+        setWelcomeOwner("");
+      }
+      if (nextAccount?.role !== "admin") setHosting(null);
+      if (needsAccount || !next.data?.settings.account) route("home");
+      if (port) open({ kind: "quick-publish", port, managed: true });
+      else setDialog(null);
+    });
   }
 
   function recordHostingTour(next: HostingTour) {
-    setHostingTour(next);
-    storeHostingTour(next);
+    if (owner) {
+      setWelcomeOwner("");
+      setAccountTour({ owner, tour: next });
+    } else {
+      setLocalTour(next);
+    }
+    storeHostingTour(next, owner);
   }
 
   function enableHints(reset = false) {
@@ -291,6 +377,11 @@ export function App() {
   }
 
   function publicationMode(mode: HostingMode) {
+    if (mode === "permanent" && !allowPermanent) {
+      setHostingGuide(false);
+      open({ kind: "upgrade", feature: "permanent" });
+      return;
+    }
     setStaticSelection(undefined);
     setHostingGuide(false);
     if (hostingTour.step > 0 && hostingTour.step < 3) recordHostingTour({ ...hostingTour, step: mode === "live" ? 2 : 3 });
@@ -302,10 +393,14 @@ export function App() {
     if (hostingTour.step > 0 && hostingTour.step < 3) recordHostingTour({ ...hostingTour, step: 3 });
     if (quickMode) publishQuick(port);
     else if (real.settings.managedGateway) {
+      if (account?.maxLive === 1 && liveCount >= 1 && !real.tunnels.some(tunnel => tunnel.port === port && tunnel.status.phase === "connected")) {
+        open({ kind: "upgrade", feature: "liveLimit" });
+        return;
+      }
       open({ kind: "quick-publish", port, managed: true });
       if (address) setSiteAddress(address);
     }
-    else if (!configured) open({ kind: "invite", port });
+    else if (!configured || real.settings.accountGateway || serviceProvider === "gateway") open({ kind: "account", port });
     else newTunnel(port);
   }
 
@@ -333,7 +428,7 @@ export function App() {
   }
 
   function publishQuick(port: number) {
-    open({ kind: "quick-publish", port });
+    if (!account) open({ kind: "quick-publish", port });
   }
   const quickActions: QuickActions = {
     onRetry: (port) => publishQuick(port),
@@ -364,6 +459,10 @@ export function App() {
   }
 
   function start(tunnel: Tunnel) {
+    if (account?.maxLive === 1 && liveCount >= 1 && tunnel.status.phase !== "connected") {
+      open({ kind: "upgrade", feature: "liveLimit" });
+      return;
+    }
     open(tunnel.hasToken ? { kind: "publish", tunnel } : { kind: "token", id: tunnel.id });
   }
   function prompt(id: number, publishAfter: boolean) {
@@ -416,6 +515,8 @@ export function App() {
   }));
   const connectedLive = data.tunnels.filter(tunnel => tunnel.status.phase === "connected");
   const connectedQuick = data.quick.filter(site => site.status === "published" || site.status === "warning");
+  const liveCount = connectedLive.length + remoteTunnels.filter(tunnel => tunnel.active).length + connectedQuick.length;
+  const permanentCount = allowPermanent && hosted.data ? directSites.filter(site => !site.blocked).length : undefined;
   const liveWebsites = connectedLive.map(tunnel => liveWebsite(tunnel, t, demo ? {} : {
     open: () => link(tunnel, "open"), copy: () => link(tunnel, "copy"),
     menu: event => actions.onMenu(event, tunnel),
@@ -427,14 +528,21 @@ export function App() {
     open: () => quickActions.onLink(site.port, "open"), copy: () => quickActions.onLink(site.port, "copy"),
     menu: () => route("tunnels"),
   }));
-  const listedWebsites = [...liveWebsites, ...permanentWebsites, ...quickWebsites];
+  const remoteWebsites: Website[] = remoteTunnels.map(site => ({
+    key: site.name, title: getHost(site.url), url: site.url, tone: "live",
+    state: site.active ? "online" : "offline", label: site.disabled ? lang === "ru" ? "Выключен" : "Disabled" : t(site.active ? "connected" : "stopped"),
+    open: site.active ? () => { void perform(() => api.accountLink(site.name, "open")); } : undefined,
+    copy: () => { void perform(() => api.accountLink(site.name, "copy"), t("copied")); },
+  }));
+  const listedWebsites = [...liveWebsites, ...remoteWebsites, ...permanentWebsites, ...quickWebsites];
   const recent = recentPublication === undefined ? undefined : connectedLive.find(tunnel => tunnel.id === recentPublication);
-  const coach = canPublish && <HostingCoach tour={guideState}
+  const coach = canPublish && <HostingCoach tour={guideState} allowPermanent={allowPermanent}
     language={lang} offersSites={services.length > 0} publication={tourURL} controlsShown={page === "tunnels" && !!recent}
     onChange={recordHostingTour} onFind={() => route("services")} onChoose={() => setHostingGuide(true)}
-    onOpen={openTourSite} onPermanent={() => setHosting("permanent")}/>;
+    onOpen={openTourSite} onPermanent={() => publicationMode("permanent")}/>;
   const liveResult = recent && <section className="publication-result live"><div className="result-heading">
-    <WebsiteThumbnail tone="live"/><div><h2>{lang === "ru" ? "Сайт опубликован" : "Website published"}</h2><span>{recent.status.publicUrl}</span></div>
+    <WebsiteThumbnail tone="live"/><div><h2>{lang === "ru" ? "Сайт опубликован" : "Website published"}</h2><span>{recent.status.publicUrl}</span>
+      {recent.status.publicUrl?.startsWith("http://") && <small>{lang === "ru" ? "Тестовая ссылка открывается только на этом компьютере" : "Test link, available only on this computer"}</small>}</div>
   </div><div className="quick-actions">
     <Button onClick={() => link(recent, "open")}>{lang === "ru" ? "Открыть сайт" : "Open website"}</Button>
     <Button className={guideState.step === 4 ? "hosting-spotlight" : ""} onClick={() => link(recent, "copy")}>{t("copy")}</Button>
@@ -444,9 +552,11 @@ export function App() {
   </div></section>;
   const modalTitle = dialog ? (() => {
     switch (dialog.kind) {
+      case "upgrade": return lang === "ru" ? "Доступ на тарифе выше" : "Available on a higher plan";
+      case "adminDelete": return t("confirmDelete");
       case "guide": return t("deployment");
       case "site-menu": return dialog.site.label;
-      case "invite": return hostingCopy.connect;
+      case "account": return lang === "ru" ? "Аккаунт Relay" : "Relay account";
       case "domains": return lang === "ru" ? "Домены" : "Domains";
       case "palette": return t("palette");
       case "tunnel": return t(dialog.input.id === null ? "newTunnel" : "editTunnel");
@@ -462,7 +572,7 @@ export function App() {
       case "quick-qr": return t("qr");
     }
   })() : "";
-  return <div className={`shell ${displayed ? "workspace" : "setup-shell"} ${selected ? "has-inspector" : ""}`}
+  return <div className={`shell ${displayed ? "workspace" : "setup-shell"}${needsAccount ? " account-shell" : ""} ${selected ? "has-inspector" : ""}`}
     style={{ "--inspect-size": `${inspector}px` } as React.CSSProperties}
     onClick={() => menu && setMenu(null)}>
     <div className="window-rail" data-tauri-drag-region>
@@ -472,32 +582,33 @@ export function App() {
         {displayed ? <>
           <button className="command-button" onClick={() => open({ kind: "palette" })}><Search size={16}/><span>{t("commands")}</span><kbd>{shortcutModifier} {data.settings.paletteKey.toUpperCase()}</kbd></button>
           {data.activity.length > 0 && <IconButton icon={Bell} label={lang === "ru" ? "Активность" : "Activity"} onClick={() => route("overview")}/>}
-          <button className="workspace-profile" onClick={() => route("settings")} title={t("settings")}>
-            <RadioTower size={15}/><span>{data.settings.managedGateway ? "Relay Cloud" : lang === "ru" ? "Локальный профиль" : "Local profile"}</span>
-          </button>
+
         </>
-          : <><Button tone="ghost" onClick={() => { setSetupSession(false); setServiceProvider("quick"); route("services"); }}>{q.title}</Button>
-            <Button tone="ghost" disabled={!desktop} onClick={() => saveSettings({...real.settings, language: lang === "en" ? "ru" : "en"})}>{lang === "en" ? t("russian") : t("english")}</Button></>}
+          : <>{snapshot.isSuccess && !needsAccount && <Button tone="ghost" onClick={() => { setSetupSession(false); setServiceProvider("quick"); route("services"); }}>{q.title}</Button>}
+            <Button tone="ghost" disabled={!desktop || !snapshot.isSuccess || pending} onClick={() => saveSettings({...real.settings, language: lang === "en" ? "ru" : "en"})}>{lang === "en" ? t("russian") : t("english")}</Button></>}
       </div>
     </div>
 
-    {displayed && <NavigationRail page={page} t={t} language={lang} health={data.health} onNavigate={route}
+    {displayed && <NavigationRail page={page} t={t} language={lang} onNavigate={route} showProfile={!demo && Boolean(account || savedInvitation)} showDomains={account?.role === "admin"}
       spotlight={activeGuide(guideState) && guideState.step === 1 && page === "home" ? "services"
-        : activeGuide(guideState) && guideState.step === 5 ? "tunnels" : undefined}
-      onGateway={() => { if (!configured && !demo) chooseGateway(); else route("overview"); }}/>}
+        : activeGuide(guideState) && guideState.step === 5 ? "tunnels" : undefined}/>}
     <main ref={pane} className={`main-pane ${displayed ? "work-canvas" : "setup-pane"}`} key={displayed ? page : "setup"}>
       {snapshot.isPending && !demo ? <div className="loading-view" role="status"><Brand/><span>{t("workspaceEmpty")}</span></div>
         : snapshot.isError && !demo ? <Banner>{describe(snapshot.error, lang)} <Button onClick={() => void refreshSnapshot()}>{t("refresh")}</Button></Banner>
+        : needsAccount ? <AccountScreen language={lang} pending={pending} failure={failure}
+          onSubmit={(login, password, register) => changeAccount(() => api.accountSignIn(login, password, register))}
+          onInvite={savedInvitation ? undefined : () => connectInvitation()}
+          onContinue={savedInvitation ? () => { setContinueWithInvitation(true); route("home"); } : undefined}/>
         : !displayed ? <Wizard t={t} lang={lang} settings={real.settings} services={services} tunnels={real.tunnels}
           refresh={refreshSnapshot} onBegin={() => setSetupSession(true)} onFinish={(id) => {
             setSetupSession(false); setServiceProvider("gateway"); setSelectedId(id ?? null); route("tunnels");
           }} onGuide={() => open({ kind: "guide" })} onDemo={toggleDemo}/>
           : <>
             {demo && <div className="demo-banner"><FlaskConical size={15}/><span>{t("demoNotice")}</span></div>}
-            {failure && !dialog && page !== "settings" && <Banner>{failure}</Banner>}
+            {failure && !dialog && page !== "settings" && page !== "profile" && page !== "domains" && <Banner>{failure}</Banner>}
             {page === "home" && <Overview t={t} language={lang} managed={data.settings.managedGateway}
-              health={data.health} cloudHost={getHost(data.settings.gateway.server)} liveCount={connectedLive.length + connectedQuick.length}
-              permanentCount={hosted.data?.filter(site => !site.blocked).length}
+              health={data.health} liveCount={liveCount}
+              allowPermanent={allowPermanent} permanentCount={permanentCount}
               previewActive={previewMetric.data ? previewMetric.data.status === "ready" : undefined}
               websites={listedWebsites.slice(0, 7)} loading={hosted.isLoading}
               failure={hosted.isError ? describe(hosted.error, lang) : undefined}
@@ -507,20 +618,35 @@ export function App() {
                 if (activeGuide(guideState)) recordHostingTour({ ...hostingTour, paused: true });
                 else enableHints();
               } : undefined}
-              onConnect={canPublish ? () => { void perform(async () => { await connectCloud(); }); } : undefined}
+              onConnect={canPublish ? () => open({ kind: "account" }) : undefined}
               onDiagnostics={() => route("overview")} onNew={canPublish ? () => setHostingGuide(true) : undefined}
               onMode={canPublish ? (mode) => { if (mode === "live") route("tunnels"); else publicationMode(mode); } : undefined}/>}
-            {page === "overview" && <GatewayPage t={t} lang={lang} demo={demo} data={data} busy={pending} onCheck={() => checkGateway(data.settings.gateway)}/>}
+            {page === "overview" && <DiagnosticsPage t={t} lang={lang} data={data} hostedSites={canPublish ? directSites : []}
+              remoteTunnels={remoteTunnels} onOpenRemote={name => { void perform(() => api.accountLink(name, "open")); }}
+              loadingSites={canPublish && (hosted.isLoading || remote.isLoading)} sitesError={canPublish && (hosted.isError || remote.isError)} enabled={canPublish} busy={pending} onSetup={chooseGateway}
+              onRefresh={() => {
+                if (!canPublish) return;
+                void perform(async () => {
+                  const gatewayCheck = configured ? api.check(data.settings.gateway) : Promise.resolve();
+                  const hostedRefresh = real.settings.managedGateway && allowPermanent ? hosted.refetch() : Promise.resolve();
+                  await Promise.all([gatewayCheck, hostedRefresh, account ? remote.refetch() : Promise.resolve()]);
+                  await refreshSnapshot();
+                });
+              }}
+              onOpenTunnel={tunnel => link(tunnel, "open")}
+              onOpenQuick={port => quickActions.onLink(port, "open")}
+              onOpenHosted={site => staticLink(site, false)}/>}
             {page === "tunnels" && <>
               <TunnelsPage t={t} lang={lang} demo={demo} rows={data.tunnels} projects={data.projects}
                 projectId={projectId} onProject={setProjectId} selectedId={selectedId} onSelect={setSelectedId} actions={actions}
                 onNewPublication={canPublish ? () => setHostingGuide(true) : undefined} lead={<>{coach}{liveResult}</>}/>
-              {real.settings.managedGateway && !demo && <PublishedCollection sites={permanentWebsites} t={t} language={lang} permanentOnly
+              {remoteWebsites.length > 0 && <PublishedCollection sites={remoteWebsites} t={t} language={lang}/>}
+              {real.settings.managedGateway && !demo && allowPermanent && <PublishedCollection sites={permanentWebsites} t={t} language={lang} permanentOnly
                 loading={hosted.isLoading} failure={hosted.isError ? describe(hosted.error, lang) : undefined}
                 emptyAction={<Button onClick={() => publicationMode("permanent")}>{hostingCopy.permanent}</Button>}/>}
               {!demo && <QuickPublications lang={lang} t={t} tunnels={data.quick} actions={quickActions} tour={tour}/>}
             </>}
-            {page === "services" && <ServicesPage t={t} lang={lang} demo={demo || !desktop} services={services} pending={!demo && discovery.isFetching}
+            {page === "services" && <ServicesPage t={t} lang={lang} onProjectFolder={canPublish ? () => publicationMode("preview") : undefined} demo={demo || !desktop} services={services} pending={!demo && discovery.isFetching}
               failure={discovery.isError ? describe(discovery.error, lang) : ""} scanEnabled={scanEnabled} onRefresh={refreshServices}
               quickPort={quickMode && tour.step === 2 ? tour.port : undefined}
               spotlightPort={activeGuide(guideState) && guideState.step <= 2 ? services[0]?.port : undefined}
@@ -536,18 +662,28 @@ export function App() {
               onRemove={(project) => open({ kind: "deleteProject", project })} onMember={(project) => open({ kind: "member", project })}
               onUnlink={(project, port) => { void perform(async () => { await api.membership(project.id, port, false); await refreshSnapshot(); }); }}
               onTunnel={newTunnel} onView={(project) => { setProjectId(project.id); route("tunnels"); }}/>}
+            {page === "domains" && account?.role === "admin" && <AdminDomains domains={domains.data ?? []} language={lang} t={t}
+              loading={domains.isFetching} pending={pending} failure={dialog ? "" : failure || (domains.isError ? describe(domains.error, lang) : "")}
+              onRefresh={() => { void domains.refetch(); }} onDelete={domain => open({ kind: "adminDelete", domain })}
+              onToggle={domain => {
+                void perform(async () => {
+                  await api.changeDomain(domain.disabled ? "enable" : "disable", domain);
+                  await refreshDomains();
+                });
+              }}/>}
+            {page === "profile" && account && <Profile account={account} language={lang} t={t} pending={pending}
+              liveCount={liveCount} permanentCount={permanentCount} activity={data.activity} tunnels={data.tunnels} sites={directSites}
+              onDiagnostics={() => route("overview")} failure={failure} onSignOut={() => changeAccount(api.accountSignOut)}/>}
+            {page === "profile" && !demo && savedInvitation && <AccountScreen language={lang} pending={pending} failure={failure} invitationSession
+              onSubmit={(login, password, register) => changeAccount(() => api.accountSignIn(login, password, register))}/>}
             {page === "settings" && <SettingsPage key={JSON.stringify(data.settings)} t={t} lang={lang} demo={demo} initial={data.settings}
               health={tested ?? data.health} pending={pending} failure={dialog ? "" : failure} onSave={saveSettings}
               onCheck={checkGateway} onErase={() => open({ kind: "erase" })} onDemo={toggleDemo}
               onHelp={() => document.getElementById("handbook-title")?.focus()}
-              onManaged={() => { void perform(async () => {
-                if (await api.managedSignIn()) {
-                  setServiceProvider("gateway");
-                  await refreshSnapshot();
-                  route("services");
-                }
-              }); }} onTour={() => {
-                recordHostingTour({ ...firstTour }); route("home");
+              onManaged={() => account ? route("profile") : open({ kind: "account" })} onTour={() => {
+                if (owner) enableHints(true);
+                else recordHostingTour({ ...firstTour });
+                route("home");
               }}/>}
             {page === "settings" && <Handbook language={lang}
               onGuide={() => { enableHints(true); route("home"); }}
@@ -567,22 +703,22 @@ export function App() {
         qr={() => open({ kind: "qr", tunnel: selected })}/>
     </div>}
 
-    {welcome && !hostingGuide && !hosting && !dialog && <Welcome language={lang}
+    {welcome && !hostingGuide && !hosting && !dialog && <Welcome language={lang} allowPermanent={allowPermanent}
       onStart={() => { recordHostingTour({ step: 1 }); route("services"); }}
       onGuide={() => { recordHostingTour({ step: 1 }); setHostingGuide(true); }}
       onSkip={() => recordHostingTour({ step: 1, paused: true })}/>}
-    {hostingGuide && <Dialog title={lang === "ru" ? "Новая публикация" : "New publication"}
+    {!needsAccount && hostingGuide && <Dialog title={lang === "ru" ? "Новая публикация" : "New publication"}
       closeLabel={t("close")} onClose={() => setHostingGuide(false)} wide>
-      <PublicationWizard language={lang} onSelect={publicationMode}/>
+      <PublicationWizard language={lang} onSelect={publicationMode} allowPermanent={allowPermanent}/>
     </Dialog>}
-    {hosting && <HostingDialog mode={hosting} language={lang} connected={real.settings.managedGateway} selection={staticSelection}
+    {!needsAccount && hosting && <HostingDialog mode={hosting} language={lang} owner={owner} gateway={real.settings.gateway.server} connected={real.settings.managedGateway} selection={staticSelection}
       onClose={() => { setHosting(null); setStaticSelection(undefined); }}
       onPreview={() => { setStaticSelection(undefined); setHosting("preview"); }}
       spotlight={hostingTour.step === 3 && !hostingTour.paused}
       onPublished={url => {
         if (hostingTour.step === 3) recordHostingTour({ ...hostingTour, step: 4, publication: url });
       }}
-      onConnect={async () => { await connectCloud(); }} onOpen={port => { void perform(() => openLocal(port)); }}
+      onConnect={async () => open({ kind: "account" })} onOpen={port => { void perform(() => openLocal(port)); }}
       onStop={async port => {
         if (real.quick.some(item => item.port === port && item.active)) await api.quickStop(port);
         await Promise.all(real.tunnels.filter(item => item.port === port && activePhase(item.status.phase)).map(item => api.stop(item.id)));
@@ -592,7 +728,7 @@ export function App() {
         route("services");
         publishLocal(port, address);
       }}/>}
-    {menu && <div className="context-menu" role="menu" style={{ left: menu.x, top: menu.y }} onClick={(event) => event.stopPropagation()}>
+    {!needsAccount && menu && <div className="context-menu" role="menu" style={{ left: menu.x, top: menu.y }} onClick={(event) => event.stopPropagation()}>
       {menu.tunnel.status.publicUrl && <>
         <button role="menuitem" disabled={demo} onClick={() => { actions.onCopy(menu.tunnel); setMenu(null); }}><Copy size={15}/>{t("copy")}</button>
         <button role="menuitem" disabled={demo} onClick={() => { actions.onOpen(menu.tunnel); setMenu(null); }}><ArrowUpRight size={15}/>{t("open")}</button>
@@ -611,7 +747,24 @@ export function App() {
       <button role="menuitem" className="danger-menu" disabled={demo || activePhase(menu.tunnel.status.phase)} onClick={() => open({ kind: "deleteTunnel", tunnel: menu.tunnel })}><Trash2 size={15}/>{t("remove")}</button>
     </div>}
 
-    {dialog && <Dialog key={dialog.kind} title={modalTitle} closeLabel={t("close")} onClose={dismiss} wide={dialog.kind === "guide"} sheet={dialog.kind === "tunnel" || dialog.kind === "publish"} palette={dialog.kind === "palette"}>
+    {!needsAccount && dialog && <Dialog key={dialog.kind} title={modalTitle} closeLabel={t("close")} onClose={dismiss} wide={dialog.kind === "guide"} sheet={dialog.kind === "tunnel" || dialog.kind === "publish"} palette={dialog.kind === "palette"}>
+      {dialog.kind === "upgrade" && <div className="dialog-form">
+        <p>{dialog.feature === "permanent"
+          ? lang === "ru" ? "Чтобы опубликовать сайт в Permanent Hosting, нужен тариф выше. В текущей версии этот режим доступен администратору." : "Permanent Hosting requires a higher plan. In this version it is available to administrators."
+          : lang === "ru" ? "Ваш аккаунт поддерживает один активный Live-сайт. Остановите его, чтобы запустить другой, или перейдите на тариф с большим лимитом." : "Your account supports one active Live site. Stop it to publish another, or move to a plan with a higher limit."}</p>
+        <div className="dialog-actions"><Button tone="primary" onClick={dismiss}>{lang === "ru" ? "Понятно" : "Got it"}</Button></div>
+      </div>}
+      {dialog.kind === "adminDelete" && <Confirm t={t} text={lang === "ru"
+        ? "Домен перестанет открываться. Для Permanent Hosting также удалятся файлы и версии сайта."
+        : "The domain will stop working. For Permanent Hosting, the site files and versions will also be deleted."}
+        pending={pending} failure={failure} action={t("remove")} danger onCancel={dismiss}
+        onConfirm={() => { void perform(async () => {
+          await api.changeDomain("delete", dialog.domain);
+          await refreshDomains();
+          setDialog(null);
+        }); }}>
+        <strong>{getHost(dialog.domain.url)}</strong>
+      </Confirm>}
       {dialog.kind === "tunnel" && <TunnelForm t={t} lang={lang} gateway={real.settings.gateway.server} initial={dialog.input} projects={data.projects} services={services}
         pending={pending} failure={failure} onClose={dismiss} onSave={(input, publish) => { void perform(async () => {
           const id = await api.saveTunnel(input);
@@ -646,15 +799,9 @@ export function App() {
         onConfirm={() => { void perform(async () => { await api.clear(); await refreshSnapshot(); setDialog(null); }); }}/>}
       {dialog.kind === "qr" && dialog.tunnel.status.publicUrl && <QRCode url={dialog.tunnel.status.publicUrl} t={t}/>}
       {dialog.kind === "quick-qr" && <QRCode url={dialog.url} t={t}/>}
-      {dialog.kind === "invite" && <div className="form dialog-form">
-        <p>{hostingCopy.invitation}</p>
-        {failure && <Banner>{failure}</Banner>}
-        <Button tone="primary" loading={pending} onClick={() => {
-          void perform(async () => {
-            if (await connectCloud()) open({ kind: "quick-publish", port: dialog.port, managed: true });
-          });
-        }}>{hostingCopy.connect}</Button>
-      </div>}
+      {dialog.kind === "account" && <AccountForm language={lang} pending={pending} failure={failure}
+        onSubmit={(login, password, register) => changeAccount(() => api.accountSignIn(login, password, register), dialog.port)}
+        onInvite={!account ? () => connectInvitation(dialog.port) : undefined}/>}
       {dialog.kind === "quick-publish" && <form className={`form dialog-form${hostingTour.step === 3 && !hostingTour.paused ? " tour-focus" : ""}`} onSubmit={(event) => {
         event.preventDefault();
         const port = Number(inputValue(event, "quick-port"));
@@ -669,7 +816,11 @@ export function App() {
           } else if (tour.step >= 1 && (tour.port !== port || tour.step < 2)) updateTour({ ...newTour, step: 2, port });
           await refreshSnapshot();
           setDialog(null);
-        }).catch((error: unknown) => setFailure(quickMessage(String(error), port, lang) || describe(error, lang)))
+        }).catch((error: unknown) => {
+          if (String(error) === "hostLimit") open({ kind: "upgrade", feature: "liveLimit" });
+          else if (String(error) === "adminRequired") open({ kind: "upgrade", feature: "permanent" });
+          else setFailure(quickMessage(String(error), port, lang) || describe(error, lang));
+        })
           .finally(() => setPending(false));
       }}>
         {dialog.managed && <PublicationSteps language={lang} current={pending ? 3 : 2}/>}
@@ -700,7 +851,7 @@ export function App() {
           {lang === "ru" ? "Сохранить текущий адрес" : "Keep the current address"}
         </label>}
         {keepAddress && savedPublication?.status.publicUrl && <p><code>{savedPublication.status.publicUrl}</code></p>}
-        {dialog.managed && !keepAddress && <SiteAddress value={siteAddress} onChange={setSiteAddress} check={addressCheck}
+        {dialog.managed && !keepAddress && <SiteAddress value={siteAddress} onChange={setSiteAddress} check={addressCheck} gateway={real.settings.gateway.server}
           language={lang} disabled={pending} automatic={automaticAddress}
           onAutomatic={savedPublication ? undefined : setAutomaticAddress}/>}
         {dialog.managed && addressCheck.data?.available && services.some(service => service.port === publishPort && service.framework === "Next.js") &&
@@ -734,7 +885,7 @@ export function App() {
         {dialog.tunnel.status.publicUrl && <p><code>{dialog.tunnel.status.publicUrl}</code></p>}
         <p>{lang === "ru" ? "Старые ссылки могут перестать работать после смены адреса." : "Old links may stop working when you change the address."}</p>
         {failure && <Banner>{failure}</Banner>}
-        <SiteAddress value={siteAddress} onChange={setSiteAddress} check={addressCheck} language={lang} disabled={pending}/>
+        <SiteAddress value={siteAddress} onChange={setSiteAddress} check={addressCheck} gateway={real.settings.gateway.server} language={lang} disabled={pending}/>
         <div className="dialog-actions"><Button onClick={dismiss}>{t("cancel")}</Button>
           <Button type="submit" tone="primary" loading={pending} disabled={!addressCheck.data?.available}>
             {lang === "ru" ? "Изменить адрес" : "Change address"}

@@ -200,8 +200,35 @@ pub fn doctor(gateway: &Gateway) -> Result<Option<String>> {
     }
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+pub struct AccountTunnel {
+    #[serde(default)]
+    pub disabled: bool,
+    pub published: bool,
+    pub name: String,
+    pub url: String,
+    pub active: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct AdminDomain {
+    name: String,
+    label: String,
+    kind: String,
+    owner: String,
+    url: String,
+    own: bool,
+    active: bool,
+    disabled: bool,
+}
+
 #[derive(Deserialize, Default)]
 pub struct ManagedReply {
+    #[serde(default)]
+    pub domains: Vec<AdminDomain>,
+    pub profile: Option<crate::model::Account>,
+    #[serde(default)]
+    pub tunnels: Vec<AccountTunnel>,
     pub session: Option<String>,
     pub name: Option<String>,
     pub token: Option<String>,
@@ -234,6 +261,11 @@ pub fn managed_address(
     let event: ManagedEvent = single_frame(&handshake)?;
     event.managed.ok_or(match event.code.as_deref() {
         Some("managedUnauthorized") => "managedUnauthorized",
+        Some("domainUnavailable") => "domainUnavailable",
+        Some("invalidCredentials") => "invalidCredentials",
+        Some("loginTaken") => "loginTaken",
+        Some("registrationDisabled") => "registrationDisabled",
+        Some("adminRequired") => "adminRequired",
         Some("managedNotEnabled") => "managedNotEnabled",
         Some("addressUnsupported") => "addressUnsupported",
         Some("addressTaken") => "addressTaken",
@@ -344,7 +376,7 @@ pub struct HostingInput {
     report_progress: bool,
     pub plan_digest: String,
     pub build_consent: bool,
-    kind: String,
+    pub kind: String,
     version: String,
     spa: bool,
 }
@@ -393,6 +425,7 @@ fn hosting_result(reply: HostingReply) -> Result<serde_json::Value> {
         Some("buildInstallFailed") => Err("buildInstallFailed"),
         Some("staticBuildFailed") => Err("staticBuildFailed"),
         Some("nextNeedsServer") => Err("nextNeedsServer"),
+        Some("nextSecurityUpdate") => Err("nextSecurityUpdate"),
         Some("unreachable") => Err("unreachable"),
         _ => Err("hostingUnavailable"),
     }

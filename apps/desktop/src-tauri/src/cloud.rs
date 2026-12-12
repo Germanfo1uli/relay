@@ -19,13 +19,19 @@ fn default_gateway() -> Result<crate::model::Gateway> {
         server: option_env!("RELAY_CLOUD_URL")
             .ok_or("managedNotEnabled")?
             .into(),
-        ..Default::default()
+        ca_file: option_env!("RELAY_CLOUD_CA_FILE")
+            .unwrap_or_default()
+            .into(),
+        resolve_loopback: option_env!("RELAY_CLOUD_CA_FILE").is_some(),
     })
 }
 
 #[tauri::command]
 pub async fn managed_sign_in(app: AppHandle, default_cloud: Option<bool>) -> Result<bool> {
     let settings = app.state::<Desktop>().lock()?.store.settings()?;
+    if settings.account.is_some() {
+        return Err("signOutBeforeGateway");
+    }
     let original = settings.gateway.clone();
     let gateway = if default_cloud == Some(true) {
         default_gateway()?.validated()?
@@ -39,12 +45,13 @@ pub async fn managed_sign_in(app: AppHandle, default_cloud: Option<bool>) -> Res
         return Ok(false);
     };
     tauri::async_runtime::spawn_blocking(move || {
+        let _operation = ALLOCATE.lock().map_err(|_| "managedUnavailable")?;
         let session = process::managed(&gateway, "cloud-enroll", &invitation, "")?;
         let session = Zeroizing::new(session.session.ok_or("managedUnavailable")?);
         let state = app.state::<Desktop>();
         let mut inner = state.lock()?;
         let mut settings = inner.store.settings()?;
-        if settings.gateway != original || inner.quitting {
+        if settings.gateway != original || settings.account.is_some() || inner.quitting {
             return Err("invalidServer");
         }
         if gateway != original && inner.any_active() {
@@ -97,9 +104,10 @@ pub async fn managed_publish(
 }
 
 fn publish(app: &AppHandle, port: u16, address: &str) -> Result<i64> {
+    crate::discovery::require_website(port)?;
     let _operation = ALLOCATE.lock().map_err(|_| "managedUnavailable")?;
     let state = app.state::<Desktop>();
-    let (gateway, existing) = {
+    let (gateway, mut existing, account) = {
         let inner = state.lock()?;
         let settings = inner.store.settings()?;
         if !settings.managed_gateway {
@@ -111,24 +119,35 @@ fn publish(app: &AppHandle, port: u16, address: &str) -> Result<i64> {
             .tunnels(Some(&settings.gateway.server))?
             .into_iter()
             .find(|(row, credential)| {
-                *credential && row.port == port && row.name.starts_with(&name)
+                (settings.account.is_some() || *credential)
+                    && row.port == port
+                    && row.name.starts_with(&name)
             })
             .map(|(row, _)| row);
-        (settings.gateway.validated()?, existing)
+        (settings.gateway.validated()?, existing, settings.account)
     };
+    let session = secrets::read(&gateway.server, SESSION).map_err(|_| "managedUnauthorized")?;
+    if account.is_some()
+        && let Some(local) = &existing
+    {
+        let cloud = process::managed(&gateway, "cloud-tunnels", &session, "")?;
+        if !cloud.tunnels.iter().any(|tunnel| tunnel.name == local.name) {
+            let mut inner = state.lock()?;
+            inner.stop(local.id);
+            inner.store.delete_tunnel(local.id)?;
+            existing = None;
+        }
+    }
     if let Some(tunnel) = existing {
         if !address.is_empty() {
-            let session =
-                secrets::read(&gateway.server, SESSION).map_err(|_| "managedUnauthorized")?;
             process::change_tunnel_address(&gateway, &session, &tunnel.name, address)?;
         }
         // The gateway reconnects active agents when their address changes.
         if !state.lock()?.active(tunnel.id) {
-            start(app, tunnel.id)?;
+            start(app, tunnel.id, Some(port))?;
         }
         return Ok(tunnel.id);
     }
-    let session = secrets::read(&gateway.server, SESSION).map_err(|_| "managedUnauthorized")?;
     let reply = process::managed_address(
         &gateway,
         "cloud-allocate",
@@ -140,7 +159,12 @@ fn publish(app: &AppHandle, port: u16, address: &str) -> Result<i64> {
     let token = Zeroizing::new(reply.token.ok_or("managedUnavailable")?);
     let id = (|| {
         let inner = state.lock()?;
-        if inner.store.settings()?.gateway != gateway || inner.quitting {
+        let current = inner.store.settings()?;
+        if current.gateway != gateway
+            || current.account != account
+            || !current.managed_gateway
+            || inner.quitting
+        {
             return Err("invalidServer");
         }
         inner.store.save_tunnel(
@@ -161,13 +185,247 @@ fn publish(app: &AppHandle, port: u16, address: &str) -> Result<i64> {
             return Err(error);
         }
     };
-    if let Err(error) = save_token(app, Some(id), &gateway.server, &name, &token) {
+    if account.is_none()
+        && let Err(error) = save_token(app, Some(id), &gateway.server, &name, &token)
+    {
         if let Ok(mut inner) = state.lock() {
             let _ = inner.store.delete_tunnel(id);
         }
         let _ = process::managed(&gateway, "cloud-revoke", &session, &name);
         return Err(error);
     }
-    start(app, id)?;
+    start(app, id, Some(port))?;
     Ok(id)
+}
+
+#[tauri::command]
+pub async fn account_sign_in(
+    app: AppHandle,
+    login: String,
+    password: String,
+    register: bool,
+) -> Result<()> {
+    let password = Zeroizing::new(password);
+    if login.len() > 32 || password.len() > 256 {
+        return Err("invalidCredentials");
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = ALLOCATE.lock().map_err(|_| "managedUnavailable")?;
+        let state = app.state::<Desktop>();
+        let original = {
+            let inner = state.lock()?;
+            if inner.any_active() || inner.quick.active() {
+                return Err("stopBeforeChange");
+            }
+            let settings = inner.store.settings()?;
+            if settings.account.is_some() {
+                return Err("signOutBeforeGateway");
+            }
+            settings.gateway
+        };
+        let gateway = if original.server.is_empty() {
+            default_gateway()?.validated()?
+        } else {
+            original.clone().validated()?
+        };
+        let action = if register {
+            "cloud-register"
+        } else {
+            "cloud-login"
+        };
+        let reply = process::managed(&gateway, action, &password, &login)?;
+        let session = Zeroizing::new(reply.session.ok_or("managedUnavailable")?);
+        let result = (|| {
+            let profile = process::managed(&gateway, "cloud-profile", &session, "")?
+                .profile
+                .ok_or("managedUnavailable")?;
+            if !matches!(profile.role.as_str(), "user" | "admin") {
+                return Err("managedUnavailable");
+            }
+            let tunnels = process::managed(&gateway, "cloud-tunnels", &session, "")?.tunnels;
+            let mut inner = state.lock()?;
+            let mut settings = inner.store.settings()?;
+            if settings.gateway != original || settings.account.is_some() || inner.quitting {
+                return Err("invalidServer");
+            }
+            if inner.any_active() || inner.quick.active() {
+                return Err("stopBeforeChange");
+            }
+            let old = secrets::read(&gateway.server, SESSION).ok();
+            inner.store.adopt_account_tunnels(
+                &gateway.server,
+                &profile.login,
+                &tunnels
+                    .into_iter()
+                    .map(|tunnel| tunnel.name)
+                    .collect::<Vec<_>>(),
+            )?;
+            inner.store.save_credential(&gateway.server, SESSION)?;
+            secrets::save(&gateway.server, SESSION, &session)?;
+            settings.gateway = gateway.clone();
+            settings.managed_gateway = true;
+            settings.account = Some(profile);
+            settings.account_gateway = true;
+            if let Err(error) = inner.store.save_settings(&settings) {
+                if let Some(old) = old {
+                    let _ = secrets::save(&gateway.server, SESSION, &old);
+                } else {
+                    let _ = secrets::remove(&gateway.server, SESSION);
+                }
+                return Err(error);
+            }
+            inner.activity.clear();
+            inner.runs.clear();
+            inner.quick = Default::default();
+            drop(inner);
+            changed(&app);
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = process::managed(&gateway, "cloud-signout", &session, "");
+        }
+        result
+    })
+    .await
+    .map_err(|_| "managedUnavailable")?
+}
+
+#[tauri::command]
+pub async fn account_sign_out(app: AppHandle) -> Result<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = ALLOCATE.lock().map_err(|_| "managedUnavailable")?;
+        let state = app.state::<Desktop>();
+        let mut settings = state.lock()?.store.settings()?;
+        if !settings.managed_gateway {
+            return Ok(());
+        }
+        match secrets::read(&settings.gateway.server, SESSION) {
+            Ok(session) => {
+                process::managed(&settings.gateway, "cloud-signout", &session, "")?;
+            }
+            Err("tokenRequired") => {}
+            Err(error) => return Err(error),
+        }
+        let mut inner = state.lock()?;
+        if inner.store.settings()?.gateway != settings.gateway {
+            return Err("invalidServer");
+        }
+        let ids = inner.runs.keys().copied().collect::<Vec<_>>();
+        for id in ids {
+            inner.stop(id);
+        }
+        inner.activity.clear();
+        settings.managed_gateway = false;
+        settings.account = None;
+        inner.store.save_settings(&settings)?;
+        // SQLite is already signed out, even if the system secret has disappeared.
+        let _ = secrets::remove(&settings.gateway.server, SESSION);
+        inner
+            .store
+            .forget_credential(&settings.gateway.server, SESSION)?;
+        drop(inner);
+        changed(&app);
+        Ok(())
+    })
+    .await
+    .map_err(|_| "managedUnavailable")?
+}
+
+#[tauri::command]
+pub async fn account_tunnels(app: AppHandle) -> Result<Vec<process::AccountTunnel>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = ALLOCATE.lock().map_err(|_| "managedUnavailable")?;
+        let settings = app.state::<Desktop>().lock()?.store.settings()?;
+        if settings.account.is_none() {
+            return Err("managedUnauthorized");
+        }
+        let gateway = settings.gateway.validated()?;
+        let session = secrets::read(&gateway.server, SESSION)?;
+        Ok(process::managed(&gateway, "cloud-tunnels", &session, "")?.tunnels)
+    })
+    .await
+    .map_err(|_| "managedUnavailable")?
+}
+
+#[tauri::command]
+pub async fn account_link(app: AppHandle, name: String, action: String) -> Result<()> {
+    let tunnel = account_tunnels(app.clone())
+        .await?
+        .into_iter()
+        .find(|tunnel| {
+            tunnel.name == name
+                && (tunnel.published || tunnel.active)
+                && (action == "copy" || !tunnel.disabled)
+        })
+        .ok_or("linkUnavailable")?;
+    if !crate::model::publication_link(&tunnel.url, &name, true) {
+        return Err("linkUnavailable");
+    }
+    match action.as_str() {
+        "copy" => crate::clipboard(&tunnel.url),
+        "open" => {
+            use tauri_plugin_opener::OpenerExt;
+            app.opener()
+                .open_url(tunnel.url, None::<&str>)
+                .map_err(|_| "linkUnavailable")
+        }
+        _ => Err("invalidConfiguration"),
+    }
+}
+
+#[tauri::command]
+pub async fn admin_domains(
+    app: AppHandle,
+    action: String,
+    kind: Option<String>,
+    name: Option<String>,
+) -> Result<Vec<process::AdminDomain>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = ALLOCATE.lock().map_err(|_| "managedUnavailable")?;
+        let settings = app.state::<Desktop>().lock()?.store.settings()?;
+        if !settings
+            .account
+            .as_ref()
+            .is_some_and(|profile| profile.role == "admin")
+        {
+            return Err("adminRequired");
+        }
+        let gateway = settings.gateway.validated()?;
+        let session = secrets::read(&gateway.server, SESSION)?;
+        let command = match action.as_str() {
+            "list" => "cloud-admin-list",
+            "disable" => "cloud-admin-disable",
+            "enable" => "cloud-admin-enable",
+            "delete" => "cloud-admin-delete",
+            _ => return Err("invalidConfiguration"),
+        };
+        let resource = if action == "list" {
+            String::new()
+        } else {
+            let (kind, name) = (kind.ok_or("invalidTunnel")?, name.ok_or("invalidTunnel")?);
+            if !matches!(kind.as_str(), "live" | "static") || !crate::model::valid_label(&name) {
+                return Err("invalidTunnel");
+            }
+            format!("{kind}/{name}")
+        };
+        let reply = process::managed(&gateway, command, &session, &resource)?;
+        if command == "cloud-admin-delete"
+            && let Some(("live", name)) = resource.split_once('/')
+        {
+            let state = app.state::<Desktop>();
+            let mut inner = state.lock()?;
+            if let Some((tunnel, _)) = inner
+                .store
+                .tunnels(Some(&gateway.server))?
+                .into_iter()
+                .find(|(tunnel, _)| tunnel.name == name)
+            {
+                inner.stop(tunnel.id);
+                inner.store.delete_tunnel(tunnel.id)?;
+            }
+        }
+        Ok(reply.domains)
+    })
+    .await
+    .map_err(|_| "managedUnavailable")?
 }

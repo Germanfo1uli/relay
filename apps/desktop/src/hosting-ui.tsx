@@ -122,8 +122,8 @@ export function hostingText(language: Language) {
   };
 }
 
-export function HostingDialog({ mode, language, connected, spotlight, selection, onClose, onConnect, onPublish, onOpen, onStop, onPublished, onPreview }: {
-  mode: Mode; language: Language; connected: boolean; spotlight?: boolean;
+export function HostingDialog({ mode, language, connected, owner, gateway, spotlight, selection, onClose, onConnect, onPublish, onOpen, onStop, onPublished, onPreview }: {
+  mode: Mode; language: Language; connected: boolean; owner: string; gateway: string; spotlight?: boolean;
   selection?: { site: Site; intent: StaticIntent }; onClose: () => void;
   onPublished: (url: string) => void;
   onPreview: () => void;
@@ -137,8 +137,8 @@ export function HostingDialog({ mode, language, connected, spotlight, selection,
   const [domains, setDomains] = useState<Site | null>(selection?.intent === "domains" ? selection.site : null);
   const [proposed, setProposed] = useState("");
   const [target, setTarget] = useState<Site | null>(selection?.intent === "update" ? selection.site : null);
-  const newAddress = useAddressCheck(mode === "permanent" && connected && !target && !automatic ? name : "");
-  const renameAddress = useAddressCheck(domains ? proposed : "");
+  const newAddress = useAddressCheck(mode === "permanent" && connected && !target && !automatic ? name : "", gateway);
+  const renameAddress = useAddressCheck(domains ? proposed : "", gateway);
   const [spa, setSPA] = useState(selection?.intent === "update" && selection.site.spa);
   const [plan, setPlan] = useState<PreviewPlan | null>(null);
   const [previewRunStarted, setPreviewRunStarted] = useState(false);
@@ -151,7 +151,7 @@ export function HostingDialog({ mode, language, connected, spotlight, selection,
   const [error, setError] = useState<string | HostingIssue>("");
   const [busy, setBusy] = useState(false);
   const preview = usePreviewStatus(mode === "preview", true);
-  const sites = useHostedSites(connected && mode === "permanent");
+  const sites = useHostedSites(connected && mode === "permanent", owner);
   const state = preview.data?.status ?? "idle";
   const running = ["building", "starting", "ready", "stopping"].includes(state);
   const port = preview.data?.port ?? 0;
@@ -204,6 +204,7 @@ export function HostingDialog({ mode, language, connected, spotlight, selection,
       case "buildToolMissing": return ru ? "Установите Node.js и указанный менеджер пакетов, затем попробуйте снова." : "Install Node.js and the project’s package manager, then try again.";
       case "buildInstallFailed": return ru ? "Не удалось установить зависимости проекта. Проверьте подключение и lock-файл." : "Dependency installation failed. Check your connection and lockfile.";
       case "staticBuildFailed": return ru ? "Сборка сайта завершилась ошибкой. Проверьте скрипт сборки и настройки проекта." : "The build failed. Check the build script and project settings.";
+      case "nextSecurityUpdate": return ru ? "Next.js остановил сборку из-за обновления безопасности. Обновите зависимость проекта и повторите сборку." : "Next.js stopped the build for a security update. Upgrade the project dependency and try again.";
       case "nextNeedsServer": return ru ? "Этому проекту Next.js нужен сервер. Relay может собрать и запустить его на этом компьютере для Live Hosting." : "This Next.js project needs a server. Relay can build and run it on this computer for Live Hosting.";
       case "hostingQuota": return copy.noSpace;
       case "hostingBusy": return copy.busy;
@@ -257,10 +258,10 @@ export function HostingDialog({ mode, language, connected, spotlight, selection,
 
   const stages: Record<string, string> = language === "ru" ? {
     build: copy.building, packaging: "Проверяем и упаковываем файлы", upload: "Загружаем сборку",
-    server_validation: "Ожидаем проверки сервером", activation: "Версия активирована", availability: "Проверяем HTTPS-адрес",
+    server_validation: "Ожидаем проверки сервером", activation: "Версия активирована", availability: "Проверяем адрес сайта",
   } : {
     build: copy.building, packaging: "Checking and packaging files", upload: "Uploading build",
-    server_validation: "Waiting for server validation", activation: "Version activated", availability: "Checking HTTPS address",
+    server_validation: "Waiting for server validation", activation: "Version activated", availability: "Checking website address",
   };
   return <Dialog title={copy[mode]} wide closeLabel={copy.close} onClose={() => { if (!busy) onClose(); }}>
     <div className={`hosting-controls form dialog-form${spotlight ? " tour-focus" : ""}`} aria-busy={busy}>
@@ -275,8 +276,8 @@ export function HostingDialog({ mode, language, connected, spotlight, selection,
           {progress?.total != null && ` · ${progress.bytes ?? 0} / ${progress.total} B`}</p>
       </div>}
       {availability !== undefined && <Banner tone={availability ? undefined : "warn"}>{availability
-        ? language === "ru" ? "Стартовая страница доступна по HTTPS. Откройте ссылку, чтобы проверить сайт." : "The home page responds over HTTPS. Open the link to check the site."
-        : language === "ru" ? "Версия активирована, но проверка HTTPS не удалась." : "The version was activated, but the HTTPS check failed."}</Banner>}
+        ? language === "ru" ? "Стартовая страница доступна. Откройте ссылку, чтобы проверить сайт." : "The home page is reachable. Open the link to check the site."
+        : language === "ru" ? "Версия активирована, но проверка адреса не удалась." : "The version was activated, but the address check failed."}</Banner>}
       {!selection && <PublicationSteps language={language}
         current={publishedSite ? 4 : progress || running ? 3 : mode === "permanent" && selectedBuild ? 2 : 1}/>}
       {mode === "preview" ? <>
@@ -284,17 +285,18 @@ export function HostingDialog({ mode, language, connected, spotlight, selection,
         <div className="quick-actions"><Button disabled={busy || running} onClick={pick}>{copy.folder}</Button></div>
         {plan && !running && <div>
           <p>{plan.directory}</p>
-          <code>{plan.manager} run build · {plan.buildScript}</code>
-          {plan.framework === "next" && <p><code>{plan.manager} run start · {plan.startScript}</code></p>}
-          <p>{copy.agree}</p>
+          {plan.framework === "html" ? <p>{ru ? "Готовый HTML-сайт" : "Ready HTML website"}</p> : <code>{plan.manager} run build · {plan.buildScript}</code>}
+          {plan.framework === "next" && plan.startScript && <p>{ru ? "Для серверного проекта" : "For a server project"} <code>{plan.manager} run start · {plan.startScript}</code></p>}
+          {plan.framework !== "html" && <p>{copy.agree}</p>}
           <Button tone="primary" disabled={busy} onClick={() => action(async () => {
             await invoke("preview_run", { folder: plan.directory, digest: plan.digest, consent: true });
             await preview.refetch();
             setPreviewRunStarted(true);
-          })}>{copy.build}</Button>
+          })}>{plan.framework === "html" ? ru ? "Запустить предпросмотр" : "Start preview" : copy.build}</Button>
         </div>}
         {previewRunStarted && state === "error" && <Banner>{explain(preview.data?.code || "previewFailed")}</Banner>}
         {running && <p role="status">{copy[state as "building" | "starting" | "ready" | "stopping"]}</p>}
+        {state === "ready" && preview.data?.existingExport && <Banner tone="warn">{ru ? "Открыта готовая сборка из out/. Исходники не пересобирались." : "Using the existing out/ export. Source files were not rebuilt."}</Banner>}
         {running && <div className="quick-actions">
           {port > 0 && <><Button tone="primary" onClick={() => onPublish(port, name && !automatic ? name : undefined)}>{copy.publish}</Button>
             <Button onClick={() => onOpen(port)}>{copy.open}</Button></>}
@@ -335,7 +337,7 @@ export function HostingDialog({ mode, language, connected, spotlight, selection,
               onPreview();
             })}>{ru ? "Собрать и запустить для Live Hosting" : "Build and start for Live Hosting"}</Button>
           </div>}
-          {!target && <SiteAddress value={name} onChange={setName} language={language} check={newAddress} disabled={busy}
+          {!target && <SiteAddress value={name} onChange={setName} language={language} check={newAddress} gateway={gateway} disabled={busy}
             automatic={automatic} onAutomatic={setAutomatic}/>}
           {selectedBuild?.framework !== "next" && <label><input type="checkbox" checked={spa} onChange={(event) => setSPA(event.target.checked)}/> {copy.spa}</label>}
           <div className="quick-actions"><Button type="submit" tone="primary" loading={busy && progress !== null} disabled={busy || !canPublish || error === "nextNeedsServer"}>{publishLabel}</Button>
@@ -343,7 +345,9 @@ export function HostingDialog({ mode, language, connected, spotlight, selection,
         </form>}
         {publishedSite && <section className="publication-result permanent" aria-label={language === "ru" ? "Сайт опубликован" : "Website published"}>
           <div className="result-heading"><WebsiteThumbnail tone="permanent"><CheckCircle2 size={20}/></WebsiteThumbnail>
-            <div><h3>{language === "ru" ? "Сайт опубликован" : "Website published"}</h3><span>{publishedSite.url}</span></div></div>
+            <div><h3>{language === "ru" ? "Сайт опубликован" : "Website published"}</h3><span>{publishedSite.url}</span>
+              {publishedSite.url.startsWith("http://") && <small>{ru ? "Тестовая ссылка открывается только на этом компьютере" : "Test link, available only on this computer"}</small>}</div></div>
+          {publishedSite.existingExport && <Banner tone="warn">{ru ? "Опубликована готовая сборка из out/. Исходники не пересобирались." : "Published the existing out/ export. Source files were not rebuilt."}</Banner>}
           <div className="quick-actions">
             <Button onClick={() => action(() => invoke("hosting_link", { address: publishedSite.url, copy: false }))}>{copy.open}</Button>
             <Button onClick={() => action(async () => { await invoke("hosting_link", { address: publishedSite.url, copy: true }); setMessage(copy.copied); })}>{copy.copy}</Button>
@@ -393,7 +397,7 @@ export function HostingDialog({ mode, language, connected, spotlight, selection,
             });
           }}>
             <p>{language === "ru" ? "Старые ссылки могут перестать работать после смены адреса." : "Old links may stop working when you change the address."}</p>
-            <SiteAddress value={proposed} onChange={setProposed} language={language} check={renameAddress} disabled={busy}/>
+            <SiteAddress value={proposed} onChange={setProposed} language={language} check={renameAddress} gateway={gateway} disabled={busy}/>
             <div className="quick-actions">
               <Button type="submit" disabled={busy || !renameAddress.data?.available}>{language === "ru" ? "Изменить адрес" : "Change address"}</Button>
               <Button disabled={busy} onClick={() => setDomains(null)}>{copy.cancel}</Button>

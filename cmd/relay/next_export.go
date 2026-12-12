@@ -18,6 +18,7 @@ var (
 	errBuildInstall = errors.New("buildInstallFailed")
 	errStaticBuild  = errors.New("staticBuildFailed")
 	errNextServer   = errors.New("nextNeedsServer")
+	errNextSecurity = errors.New("nextSecurityUpdate")
 )
 
 var nextConfigNames = []string{"next.config.js", "next.config.mjs", "next.config.ts", "next.config.mts", "next.config.cjs"}
@@ -42,6 +43,9 @@ func buildNextExport(ctx context.Context, plan compatibilityPlan, manager string
 	}
 	log := &nextExportLog{}
 	if err := previewProcess(ctx, io.MultiWriter(os.Stderr, log), dir, manager, "run", plan.Script); err != nil {
+		if log.securityUpdate {
+			return "", cleanup, errNextSecurity
+		}
 		if log.requiresServer {
 			return "", cleanup, errNextServer
 		}
@@ -255,13 +259,17 @@ func configureNextExport(dir string) error {
 }
 
 type nextExportLog struct {
+	securityUpdate bool
 	requiresServer bool
 	tail           []byte
 }
 
 func (l *nextExportLog) Write(p []byte) (int, error) {
-	if !l.requiresServer {
+	if !l.requiresServer || !l.securityUpdate {
 		l.tail = append(l.tail, p...)
+		if bytes.Contains(l.tail, []byte("SecurityFatalError]: Your version of Next.js")) {
+			l.securityUpdate = true
+		}
 		for _, marker := range []string{
 			"is missing \"generateStaticParams()\"",
 			"getServerSideProps cannot be used with",

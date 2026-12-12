@@ -16,20 +16,33 @@ export function activeGuide(tour: HostingTour) {
 }
 const lastStep = 7;
 
-export function loadHostingTour(): HostingTour {
+export function loadHostingTour(owner = ""): HostingTour {
   try {
-    const stored = JSON.parse(localStorage.getItem(key) ?? "null") as HostingTour | null;
+    const stored = JSON.parse(localStorage.getItem(owner ? `${key}:${owner}` : key) ?? "null") as HostingTour | null;
     if (stored && Number.isInteger(stored.step) && stored.step >= 0 && stored.step <= lastStep) return stored;
   } catch { /* Start over if the stored preference is unreadable. */ }
   return firstTour;
 }
 
-export function storeHostingTour(tour: HostingTour) {
-  try { localStorage.setItem(key, JSON.stringify(tour)); } catch { /* The guide remains usable in this session. */ }
+export function storeHostingTour(tour: HostingTour, owner = "") {
+  try { localStorage.setItem(owner ? `${key}:${owner}` : key, JSON.stringify(tour)); } catch { /* The guide remains usable in this session. */ }
 }
 
-export function Welcome({ language, onStart, onGuide, onSkip }: {
-  language: Language; onStart: () => void; onGuide: () => void; onSkip: () => void;
+const visitedAccounts = new Set<string>();
+
+export function recordAccountVisit(owner: string) {
+  const marker = `${key}:visited:${owner}`;
+  let first = !visitedAccounts.has(owner);
+  visitedAccounts.add(owner);
+  try {
+    first &&= localStorage.getItem(marker) === null;
+    localStorage.setItem(marker, "1");
+  } catch { /* Continue tracking visits until the app closes. */ }
+  return first;
+}
+
+export function Welcome({ language, onStart, onGuide, onSkip, allowPermanent = true }: {
+  language: Language; allowPermanent?: boolean; onStart: () => void; onGuide: () => void; onSkip: () => void;
 }) {
   const ru = language === "ru";
   return <Dialog title={ru ? "Добро пожаловать в Relay" : "Welcome to Relay"} closeLabel={ru ? "Пропустить" : "Skip"} onClose={onSkip} wide>
@@ -38,7 +51,7 @@ export function Welcome({ language, onStart, onGuide, onSkip }: {
         <h3>{ru ? "Ваши сайты. Где угодно." : "Your websites. Anywhere."}</h3>
         <p>{ru ? "Публикуйте свои сайты в интернете и делитесь HTTPS-ссылкой." : "Publish your sites online and share an HTTPS link."}</p>
       </div>
-      <HostingModeCards language={language}/>
+      <HostingModeCards language={language} allowPermanent={allowPermanent}/>
       <div className="quick-actions">
         <Button tone="primary" className="hosting-spotlight" onClick={onStart}>{ru ? "Начать" : "Get started"}</Button>
         <Button onClick={onGuide}>{ru ? "Посмотреть, как это работает" : "See how it works"}</Button>
@@ -48,8 +61,8 @@ export function Welcome({ language, onStart, onGuide, onSkip }: {
   </Dialog>;
 }
 
-export function HostingCoach({ tour, language, offersSites, publication, controlsShown, onChange, onFind, onChoose, onOpen, onPermanent }: {
-  tour: HostingTour; language: Language; offersSites: boolean; publication?: string; controlsShown?: boolean;
+export function HostingCoach({ tour, language, offersSites, publication, controlsShown, onChange, onFind, onChoose, onOpen, onPermanent, allowPermanent }: {
+  tour: HostingTour; language: Language; offersSites: boolean; publication?: string; controlsShown?: boolean; allowPermanent: boolean;
   onChange: (tour: HostingTour) => void; onFind: () => void; onChoose: () => void;
   onOpen: () => void; onPermanent: () => void;
 }) {
@@ -85,7 +98,7 @@ export function HostingCoach({ tour, language, offersSites, publication, control
       {tour.step <= 2 && <Button className={tour.step === 2 ? "hosting-spotlight" : ""} onClick={onChoose}>{ru ? "Выбрать режим" : "Choose mode"}</Button>}
       {tour.step === 4 && publication && !controlsShown && <Button className="hosting-spotlight" onClick={onOpen}>{ru ? "Открыть сайт" : "Open site"}</Button>}
       {tour.step === 5 && <Button onClick={() => onChange({ ...tour, step: 6 })}>{ru ? "Далее" : "Next"}</Button>}
-      {tour.step === 6 && <Button className="hosting-spotlight" onClick={() => { onPermanent(); onChange({ ...tour, step: 7 }); }}>{ru ? "Открыть Permanent Hosting" : "Open Permanent Hosting"}</Button>}
+      {tour.step === 6 && <Button className="hosting-spotlight" onClick={() => { if (allowPermanent) onPermanent(); onChange({ ...tour, step: 7 }); }}>{allowPermanent ? ru ? "Открыть Permanent Hosting" : "Open Permanent Hosting" : ru ? "Готово" : "Done"}</Button>}
       {tour.step > 1 && <Button tone="ghost" onClick={() => onChange({ ...tour, step: tour.step - 1 })}>{ru ? "Назад" : "Back"}</Button>}
       <Button tone="ghost" onClick={() => onChange({ ...tour, paused: true })}>{ru ? "Пропустить" : "Skip for now"}</Button>
       </div>

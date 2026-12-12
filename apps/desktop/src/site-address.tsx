@@ -12,10 +12,10 @@ export function suggestAddress(name: string) {
   return suggested.length >= 3 ? suggested : "my-site";
 }
 
-export function useAddressCheck(value: string) {
+export function useAddressCheck(value: string, gateway: string) {
   const valid = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/.test(value);
   return useQuery({
-    queryKey: ["site-address", value],
+    queryKey: ["site-address", gateway, value],
     queryFn: () => invoke<AddressCheck>("hosting_action", { input: { action: "address-check", address: value } }),
     enabled: valid,
     retry: false,
@@ -26,11 +26,12 @@ export function legacyAddress(check: ReturnType<typeof useAddressCheck>) {
   return check.isError && String(check.error) === "hostingNotFound";
 }
 
-export function SiteAddress({ value, onChange, language, check, disabled, automatic, onAutomatic }: {
+export function SiteAddress({ value, onChange, language, check, gateway, disabled, automatic, onAutomatic }: {
   value: string;
   onChange: (value: string) => void;
   language: Language;
   check: ReturnType<typeof useAddressCheck>;
+  gateway: string;
   disabled: boolean;
   automatic?: boolean;
   onAutomatic?: (value: boolean) => void;
@@ -38,7 +39,10 @@ export function SiteAddress({ value, onChange, language, check, disabled, automa
   const ru = language === "ru";
   const statusId = useId();
   const suggestions = [2, 3].map(number => `${value.slice(0, 38).replace(/-+$/g, "")}-${number}`);
-  const suffix = check.data ? new URL(check.data.url).hostname.slice(value.length) : ".relayhost.online";
+  const checkedURL = check.data ? new URL(check.data.url) : null;
+  const cloudSuffix = gateway.replace(/\/$/, "") === "https://relayhost.ru" ? ".relayhost.online" : "";
+  const suffix = checkedURL?.host.startsWith(`${value}.`) ? checkedURL.host.slice(value.length) : cloudSuffix;
+  const localLink = checkedURL?.protocol === "http:" && checkedURL.hostname.endsWith(".relay.localhost");
   const legacy = legacyAddress(check);
   const availability = check.data?.available
     ? ru ? "Адрес свободен" : "Address is available"
@@ -49,7 +53,7 @@ export function SiteAddress({ value, onChange, language, check, disabled, automa
         <input value={value} onChange={event => onChange(event.target.value.toLowerCase())}
           required minLength={3} maxLength={40} disabled={disabled}
           pattern="[a-z0-9][a-z0-9\\-]{1,38}[a-z0-9]" autoComplete="off" spellCheck={false} aria-describedby={statusId}/>
-        {!automatic && <span>{suffix}</span>}
+        {!automatic && suffix && <span>{suffix}</span>}
       </span>
     </Field>
     <p id={statusId} role="status">{check.isFetching
@@ -60,6 +64,7 @@ export function SiteAddress({ value, onChange, language, check, disabled, automa
         ? ru ? "Это имя зарезервировано или недопустимо." : "This name is reserved or invalid."
         : ru ? "Не удалось проверить адрес. Проверьте подключение к Relay Cloud." : "Could not check the address. Check the Relay Cloud connection."
         : check.data ? availability : ru ? "3–40 латинских букв, цифр или дефисов" : "3–40 Latin letters, digits, or hyphens"}</p>
+    {localLink && <p className="dim">{ru ? "Тестовая ссылка откроется только на этом компьютере." : "This test link works only on this computer."}</p>}
     {onAutomatic && (automatic || legacy) && <label className="address-option">
       <input type="checkbox" checked={automatic ?? false} disabled={disabled}
         onChange={event => onAutomatic(event.target.checked)}/>

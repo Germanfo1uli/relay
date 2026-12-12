@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"golang.org/x/net/publicsuffix"
+	"golang.org/x/time/rate"
 
 	"relay.local/relay/packages/protocol"
 )
@@ -17,11 +18,13 @@ import (
 const Prefix = "/_relay/v1/cloud/"
 
 type API struct {
-	Store      *Store
-	Hosting    *Hosting
-	PublicURL  func(string) string
-	Active     func(string) bool
-	Disconnect func(string)
+	Store             *Store
+	Hosting           *Hosting
+	PublicURL         func(string) string
+	Active            func(string) bool
+	Disconnect        func(string)
+	DisconnectSession func([32]byte)
+	Registration      bool
 }
 
 func CheckDomains(control, tunnels string, pilot bool) error {
@@ -37,6 +40,9 @@ func CheckDomains(control, tunnels string, pilot bool) error {
 	}
 	return nil
 }
+
+var passwordRate = rate.NewLimiter(2, 6)
+var passwordWork = make(chan struct{}, 4)
 
 func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -64,6 +70,43 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.Method == http.MethodPost && (path == "login" || path == "register") {
+		if path == "register" && !a.Registration {
+			fail(w, http.StatusForbidden, "registration_disabled")
+			return
+		}
+		var input struct {
+			Login    string `json:"login"`
+			Password string `json:"password"`
+		}
+		if !decode(w, r, &input) {
+			fail(w, 400, "invalid_credentials")
+			return
+		}
+		if !passwordRate.Allow() {
+			fail(w, 429, "auth_busy")
+			return
+		}
+		select {
+		case passwordWork <- struct{}{}:
+			defer func() { <-passwordWork }()
+		default:
+			fail(w, 429, "auth_busy")
+			return
+		}
+		if path == "register" {
+			if a.failure(w, a.Store.CreateAccount(ctx, input.Login, input.Password, RoleUser, false, false)) {
+				return
+			}
+		}
+		token, err := a.Store.Login(ctx, input.Login, input.Password)
+		if a.failure(w, err) {
+			return
+		}
+		reply(w, 201, map[string]string{"session": token})
+		return
+	}
+
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || len(r.Header.Values("Authorization")) != 1 || !protocol.IsToken(token) {
 		fail(w, http.StatusUnauthorized, "authentication_required")
@@ -72,6 +115,34 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	account, err := a.Store.Authenticate(ctx, token)
 	if a.failure(w, err) {
 		return
+	}
+
+	if path == adminPublicationsPath || strings.HasPrefix(path, adminPublicationsPath+"/") {
+		profile, err := a.Store.Profile(ctx, account)
+		if a.failure(w, err) {
+			return
+		}
+		if profile.Role != RoleAdmin {
+			fail(w, 403, "admin_required")
+			return
+		}
+		a.adminPublications(ctx, w, r, path, account)
+		return
+	}
+
+	if path == "profile" || path == "sites" || strings.HasPrefix(path, "sites/") {
+		profile, err := a.Store.Profile(ctx, account)
+		if a.failure(w, err) {
+			return
+		}
+		if path == "profile" && r.Method == http.MethodGet {
+			reply(w, 200, profile)
+			return
+		}
+		if path != "profile" && profile.Role != RoleAdmin {
+			fail(w, 403, "admin_required")
+			return
+		}
 	}
 
 	switch {
@@ -119,6 +190,9 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if a.failure(w, a.Store.EndSession(ctx, token)) {
 			return
 		}
+		if a.DisconnectSession != nil {
+			a.DisconnectSession(protocol.TokenDigest(token))
+		}
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodGet && path == "tunnels":
 		tunnels, err := a.Store.Tunnels(ctx, account)
@@ -131,7 +205,7 @@ func (a API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			tunnels[i].URL = a.PublicURL(address)
-			tunnels[i].Active = a.Active(tunnels[i].Name)
+			tunnels[i].Active = !tunnels[i].Disabled && a.Active(tunnels[i].Name)
 		}
 		reply(w, http.StatusOK, tunnels)
 	case r.Method == http.MethodPost && path == "tunnels":
@@ -196,6 +270,10 @@ func (a API) failure(w http.ResponseWriter, err error) bool {
 	switch {
 	case err == nil:
 		return false
+	case errors.Is(err, ErrCredentials):
+		fail(w, http.StatusUnauthorized, "invalid_credentials")
+	case errors.Is(err, ErrLoginTaken):
+		fail(w, http.StatusConflict, "login_taken")
 	case errors.Is(err, ErrDenied):
 		fail(w, http.StatusUnauthorized, "authentication_required")
 	case errors.Is(err, ErrMissing):

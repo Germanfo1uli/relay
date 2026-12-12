@@ -1,4 +1,4 @@
-import { ArrowDownToLine, ArrowRight, ArrowUpRight, Boxes, ChevronRight, CircleHelp, Cloud, Copy, Globe2, LayoutGrid, List, Monitor, MoreHorizontal, Plus, Rocket } from "lucide-react";
+import { ArrowDownToLine, ArrowRight, ArrowUpRight, Boxes, ChevronRight, CircleHelp, Cloud, Copy, Globe2, LayoutGrid, List, LockKeyhole, Monitor, MoreHorizontal, Plus, Rocket } from "lucide-react";
 import { useState } from "react";
 import type { ComponentType, MouseEvent, ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -11,7 +11,7 @@ import { getHost } from "./views";
 
 export type HostingMode = "live" | "preview" | "permanent";
 export type HostedSite = {
-  available?: boolean; name: string; label: string; url: string; version: string; versions: string[];
+  existingExport?: boolean; available?: boolean; name: string; label: string; url: string; version: string; versions: string[];
   spa: boolean; blocked?: boolean; versionHistory?: { version: string; publishedAt: string }[];
 };
 export type StaticIntent = "domains" | "update" | "versions" | "delete";
@@ -21,9 +21,9 @@ export const modes = [
   { id: "permanent", label: "Permanent Hosting", icon: ArrowDownToLine },
 ] as const;
 
-export function useHostedSites(enabled: boolean) {
+export function useHostedSites(enabled: boolean, owner = "") {
   return useQuery({
-    queryKey: ["hosted-sites"],
+    queryKey: ["hosted-sites", owner],
     queryFn: () => invoke<HostedSite[]>("hosting_action", { input: { action: "list" } }),
     enabled,
     staleTime: 15_000,
@@ -34,7 +34,7 @@ export function useHostedSites(enabled: boolean) {
 export function usePreviewStatus(enabled: boolean, polling = false) {
   return useQuery({
     queryKey: ["preview-status"],
-    queryFn: () => invoke<{ status: string; port: number; code: string }>("preview_status"),
+    queryFn: () => invoke<{ status: string; port: number; code: string; existingExport?: boolean }>("preview_status"),
     enabled,
     refetchInterval: polling ? 850 : 4000,
     retry: false,
@@ -50,14 +50,16 @@ function modeHelp(mode: HostingMode, ru: boolean) {
   }
 }
 
-export function HostingModeCards({ language, onSelect }: { language: Language; onSelect?: (mode: HostingMode) => void }) {
+export function HostingModeCards({ language, onSelect, allowPermanent = true }: { language: Language; onSelect?: (mode: HostingMode) => void; allowPermanent?: boolean }) {
   return <div className="hosting-mode-cards">
     {modes.map(({ id, label, icon: Icon }) => {
-      const content = <><span className="metric-icon"><Icon size={19} strokeWidth={1.65}/></span>
-        <strong>{label}</strong><span>{modeHelp(id, language === "ru")}</span>
-        {onSelect && <ChevronRight className="mode-arrow" size={18}/>}</>;
-      return onSelect ? <button className={`mode-card ${id}`} key={id} aria-label={label} onClick={() => onSelect(id)}>{content}</button>
-        : <div className={`mode-card ${id}`} key={id}>{content}</div>;
+      const locked = !allowPermanent && id === "permanent";
+      const content = <><span className="metric-icon">{locked ? <LockKeyhole size={19}/> : <Icon size={19} strokeWidth={1.65}/>}</span>
+        <strong>{label}</strong><span>{locked ? permanentAccess(language) : modeHelp(id, language === "ru")}</span>
+        {onSelect && !locked && <ChevronRight className="mode-arrow" size={18}/>}</>;
+      return onSelect ? <button className={`mode-card ${id}`} key={id} aria-label={locked ? undefined : label}
+        data-locked={locked || undefined} aria-haspopup={locked ? "dialog" : undefined} onClick={() => onSelect(id)}>{content}</button>
+        : <div className={`mode-card ${id}`} data-locked={locked || undefined} key={id}>{content}</div>;
     })}
   </div>;
 }
@@ -71,10 +73,10 @@ export function PublicationSteps({ language, current }: { language: Language; cu
   </ol>;
 }
 
-export function PublicationWizard({ language, onSelect }: { language: Language; onSelect: (mode: HostingMode) => void }) {
+export function PublicationWizard({ language, onSelect, allowPermanent }: { language: Language; onSelect: (mode: HostingMode) => void; allowPermanent: boolean }) {
   return <div className="dialog-form publication-wizard">
     <PublicationSteps language={language} current={0}/>
-    <HostingModeCards language={language} onSelect={onSelect}/>
+    <HostingModeCards language={language} onSelect={onSelect} allowPermanent={allowPermanent}/>
   </div>;
 }
 
@@ -147,22 +149,26 @@ export function liveWebsite(tunnel: Tunnel, t: T, actions: Pick<Website, "open" 
   };
 }
 
-function MetricCard({ tone, title, icon: Icon, count, detail, onOpen }: {
+function permanentAccess(language: Language) {
+  return language === "ru" ? "Только для администратора" : "Administrators only";
+}
+
+function MetricCard({ tone, title, icon: Icon, count, detail, onOpen, locked }: {
   tone: HostingMode; title: string; icon: ComponentType<{ size?: number; strokeWidth?: number }>;
-  count: number | undefined; detail: string; onOpen?: () => void;
+  count: number | undefined; detail: string; onOpen?: () => void; locked?: boolean;
 }) {
   const content = <><span className="metric-label">{title}</span>
-    <strong className="metric-value">{count ?? "—"}</strong>
+    <strong className="metric-value">{locked ? <LockKeyhole size={29} aria-hidden/> : count ?? "—"}</strong>
     <small>{detail}</small>
-    <span className="metric-foot"><span className="metric-icon"><Icon size={18} strokeWidth={1.7}/></span>{onOpen && <ArrowUpRight size={17}/>}</span></>;
-  return onOpen ? <button className={`metric-card ${tone}`} aria-label={title} onClick={onOpen}>{content}</button>
+    <span className="metric-foot"><span className="metric-icon"><Icon size={18} strokeWidth={1.7}/></span>{onOpen && !locked && <ArrowUpRight size={17}/>}</span></>;
+  return onOpen ? <button className={`metric-card ${tone}`} aria-label={locked ? undefined : title} data-locked={locked || undefined} aria-haspopup={locked ? "dialog" : undefined} onClick={onOpen}>{content}</button>
     : <div className={`metric-card ${tone}`}>{content}</div>;
 }
 
-export function Overview({ t, language, managed, health, cloudHost, liveCount, permanentCount, previewActive, websites,
-  onConnect, onDiagnostics, onMode, onNew, loading, failure, elevated, coach, hintsActive, onHints }: {
-  t: T; language: Language; managed: boolean; health: Health; cloudHost: string; liveCount: number;
-  permanentCount?: number; previewActive?: boolean; websites: Website[];
+export function Overview({ t, language, managed, health, liveCount, permanentCount, previewActive, websites,
+  onConnect, onDiagnostics, onMode, onNew, loading, failure, elevated, coach, hintsActive, onHints, allowPermanent }: {
+  t: T; language: Language; managed: boolean; health: Health; liveCount: number;
+  permanentCount?: number; previewActive?: boolean; websites: Website[]; allowPermanent: boolean;
   onConnect?: () => void; onDiagnostics?: () => void; onMode?: (mode: HostingMode) => void; onNew?: () => void;
   loading?: boolean; failure?: string; elevated?: boolean; coach?: ReactNode; hintsActive?: boolean; onHints?: () => void;
 }) {
@@ -187,19 +193,19 @@ export function Overview({ t, language, managed, health, cloudHost, liveCount, p
           ? ru ? "Активные Live-сайты" : "Active Live sites"
           : ru ? "Сайты в интернете" : "Websites online"}</span></div>
         <div className="cloud-card-foot">
-          <span title={cloudHost}>{managed ? health.checkedAt
+          <span>{managed ? health.checkedAt
             ? `${ru ? "Проверено" : "Checked"} ${new Intl.DateTimeFormat(language, { timeStyle: "short" }).format(health.checkedAt)}`
-            : cloudHost : ru ? "Доступ по приглашению" : "Invitation access"}</span>
+            : "" : ru ? "Аккаунт Relay" : "Relay account"}</span>
           {(!managed ? onConnect : onDiagnostics) && <Button onClick={!managed ? onConnect : onDiagnostics}>
             {managed ? ru ? "Диагностика" : "Diagnostics" : ru ? "Подключить" : "Connect"} <ArrowRight size={14}/>
           </Button>}
         </div>
       </section>
       <div className="overview-mode-grid">
-        {[modes[0], modes[2], modes[1]].map(mode => <MetricCard key={mode.id} tone={mode.id} title={mode.label} icon={mode.icon}
+        {[modes[0], modes[2], modes[1]].map(mode => <MetricCard key={mode.id} tone={mode.id} title={mode.label} icon={mode.icon} locked={mode.id === "permanent" && !allowPermanent}
           count={mode.id === "live" ? liveCount : mode.id === "permanent" ? permanentCount : previewActive === undefined ? undefined : Number(previewActive)}
           detail={mode.id === "live" ? ru ? "Активные сайты" : "Active sites"
-            : mode.id === "permanent" ? ru ? "Постоянные сайты" : "Hosted sites"
+            : mode.id === "permanent" ? !allowPermanent ? permanentAccess(language) : ru ? "Постоянные сайты" : "Hosted sites"
               : ru ? "Работающий предпросмотр" : "Running preview"}
           onOpen={onMode ? () => onMode(mode.id) : undefined}/>)}
       </div>

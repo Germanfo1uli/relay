@@ -45,6 +45,15 @@ pub async fn hosting_action(
         if !settings.managed_gateway {
             return Err("managedUnauthorized".into());
         }
+        if settings
+            .account
+            .as_ref()
+            .is_some_and(|account| account.role != "admin")
+            && !matches!(input.action.as_str(), "address-check")
+            && !(input.action == "address-change" && input.kind == "tunnels")
+        {
+            return Err("adminRequired".into());
+        }
         let gateway = settings.gateway.validated()?;
         let session = secrets::read(&gateway.server, crate::cloud::SESSION)
             .map_err(|_| "managedUnauthorized")?;
@@ -71,11 +80,12 @@ pub async fn hosting_prepare(
 #[tauri::command]
 pub fn hosting_link(app: AppHandle, address: String, copy: bool) -> Result<()> {
     let url = url::Url::parse(&address).map_err(|_| "invalidSite")?;
-    if url.scheme() != "https"
+    if (url.scheme() != "https" && !crate::model::local_publication_url(&url))
         || !url.host_str().is_some_and(|host| {
             host.starts_with("static-")
                 || host.ends_with(".relayhost.online")
                 || host.ends_with(".relay-tunnels.test")
+                || host.ends_with(".relay.localhost")
         })
         || url.query().is_some()
         || url.fragment().is_some()
@@ -101,6 +111,8 @@ pub struct PreviewStatus {
     port: u16,
     #[serde(default)]
     code: String,
+    #[serde(default, rename = "existingExport")]
+    existing_export: bool,
 }
 
 impl PreviewStatus {
@@ -109,6 +121,7 @@ impl PreviewStatus {
             status: status.into(),
             port: 0,
             code: String::new(),
+            existing_export: false,
         }
     }
 }

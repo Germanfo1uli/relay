@@ -59,6 +59,8 @@ func run(ctx context.Context, args []string) error {
 	staticRoot := flags.String("static-root", "", "private static hosting volume for the closed pilot")
 	staticBudget := flags.Int64("static-budget-mib", 2048, "total static hosting disk budget in MiB")
 	shared := flags.Bool("shared-tenants", false, "permit multiple accounts when the tunnel domain is in the Public Suffix List")
+	localAccounts := flags.Bool("local-accounts", false, "test multiple accounts over loopback TLS with .test control and relay.localhost publications")
+	localPublicPort := flags.Int("local-public-port", 0, "optional HTTP preview port for .localhost publications, bound to 127.0.0.1")
 	certFile := flags.String("tls-cert", "", "TLS certificate chain PEM")
 	keyFile := flags.String("tls-key", "", "TLS private key PEM")
 	trustedProxy := flags.String("trusted-proxy", "", "exact IP of reverse proxy terminating TLS on a private network")
@@ -69,6 +71,12 @@ func run(ctx context.Context, args []string) error {
 	partialTLS := (*certFile != "") != (*keyFile != "")
 	if flags.NArg() != 0 || partialTLS || directTLS == (*trustedProxy != "") {
 		return errors.New("configure either --tls-cert and --tls-key or --trusted-proxy")
+	}
+	if *localAccounts {
+		listener, err := netip.ParseAddrPort(*address)
+		if err != nil || !listener.Addr().IsLoopback() || !directTLS || !*shared || *publicDomain != "relay.localhost" || !strings.HasSuffix(*controlHost, ".test") {
+			return errors.New("local accounts require shared tenants, loopback TLS, a .test control host and relay.localhost")
+		}
 	}
 	var proxy netip.Addr
 	if *trustedProxy != "" {
@@ -88,7 +96,7 @@ func run(ctx context.Context, args []string) error {
 	if *database != "" {
 		startup, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		if err := controlplane.CheckDomains(*controlHost, *publicDomain, !*shared); err != nil {
+		if err := controlplane.CheckDomains(*controlHost, *publicDomain, !*shared || *localAccounts); err != nil {
 			return err
 		}
 		store, err = openRegistry(startup, *database)
@@ -109,8 +117,8 @@ func run(ctx context.Context, args []string) error {
 	}
 	var hosting *controlplane.Hosting
 	if *staticRoot != "" {
-		if store == nil || *shared || *staticBudget < 256 || *staticBudget > 10240 {
-			return errors.New("static hosting requires a single-account PostgreSQL pilot and a 256–10240 MiB budget")
+		if store == nil || *staticBudget < 256 || *staticBudget > 10240 {
+			return errors.New("static hosting requires PostgreSQL and a 256–10240 MiB budget")
 		}
 		startup, cancel := context.WithTimeout(ctx, 30*time.Second)
 		hosting, err = controlplane.NewHosting(startup, store, *staticRoot, *staticBudget<<20)
@@ -121,7 +129,7 @@ func run(ctx context.Context, args []string) error {
 	}
 	handler, err := gateway.New(gateway.Config{
 		ControlHost: *controlHost, PublicDomain: *publicDomain, PublicPort: *publicPort,
-		TrustedProxy: proxy, Devices: credentials, Cloud: store, Hosting: hosting, SingleTenant: !*shared,
+		TrustedProxy: proxy, Devices: credentials, Cloud: store, Hosting: hosting, SingleTenant: !*shared, LocalAccounts: *localAccounts, LocalPublicPort: *localPublicPort,
 	})
 	if err != nil {
 		return err
@@ -184,6 +192,25 @@ func run(ctx context.Context, args []string) error {
 		DisableGeneralOptionsHandler: true,
 		TLSConfig:                    tlsConfig,
 	}
+	if *localPublicPort != 0 {
+		previewListener, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", *localPublicPort))
+		if err != nil {
+			return err
+		}
+		defer previewListener.Close()
+		preview := &http.Server{
+			Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 24 * time.Second,
+			WriteTimeout: 40 * time.Second, IdleTimeout: 30 * time.Second,
+			MaxHeaderBytes: protocol.MaxHeaderBytes, DisableGeneralOptionsHandler: true,
+		}
+		defer preview.Close()
+		go func() {
+			if err := preview.Serve(relayhttp.LimitListener(previewListener, 128)); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("local publication listener stopped", "error", err)
+			}
+		}()
+	}
+
 	done := make(chan error, 1)
 	go func() {
 		slog.Info("gateway listening", "address", listener.Addr(), "tls", directTLS)
@@ -234,15 +261,19 @@ func admin(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("relay-gateway admin", flag.ContinueOnError)
 	database := flags.String("database-dsn-file", os.Getenv("RELAY_DATABASE_DSN_FILE"), "private PostgreSQL DSN file")
 	shared := flags.Bool("shared-tenants", false, "permit more than one account")
+	localAccounts := flags.Bool("local-accounts", false, "provision accounts for a local loopback test Gateway")
 	controlHost := flags.String("control-host", os.Getenv("RELAY_CONTROL_HOST"), "control DNS name")
 	publicDomain := flags.String("public-domain", os.Getenv("RELAY_PUBLIC_DOMAIN"), "publication base DNS name")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 2 || !protocol.IsLabel(flags.Arg(1)) {
-		return errors.New("usage: relay-gateway admin [flags] issue-invite ACCOUNT | block TUNNEL | block-site SITE | revoke-sessions ACCOUNT")
+		return errors.New("usage: relay-gateway admin [flags] issue-invite ACCOUNT | block TUNNEL | block-site SITE | revoke-sessions ACCOUNT | create-user LOGIN | create-admin LOGIN")
 	}
-	if err := controlplane.CheckDomains(*controlHost, *publicDomain, !*shared); err != nil {
+	if *localAccounts && (!*shared || *publicDomain != "relay.localhost" || !strings.HasSuffix(*controlHost, ".test")) {
+		return errors.New("invalid domains for local accounts")
+	}
+	if err := controlplane.CheckDomains(*controlHost, *publicDomain, !*shared || *localAccounts); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -253,6 +284,17 @@ func admin(ctx context.Context, args []string) error {
 	}
 	defer store.Close()
 	switch flags.Arg(0) {
+	case "create-user", "create-admin":
+		role := controlplane.RoleUser
+		if flags.Arg(0) == "create-admin" {
+			role = controlplane.RoleAdmin
+		}
+		password, err := io.ReadAll(io.LimitReader(os.Stdin, 259))
+		if err != nil {
+			return err
+		}
+		defer clear(password)
+		return store.CreateAccount(ctx, flags.Arg(1), strings.TrimRight(string(password), "\r\n"), role, true, !*shared)
 	case "issue-invite":
 		token, err := store.Invite(ctx, flags.Arg(1), !*shared)
 		if err != nil {

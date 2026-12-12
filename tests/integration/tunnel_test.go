@@ -54,6 +54,10 @@ func newHarness(t *testing.T, tokens map[string]string) *harness {
 }
 
 func startHarness(t *testing.T, tokens map[string]string, cloud *controlplane.Store) *harness {
+	return startHarnessWithAccounts(t, tokens, cloud, nil)
+}
+
+func startHarnessWithAccounts(t *testing.T, tokens map[string]string, cloud *controlplane.Store, hosting *controlplane.Hosting) *harness {
 	t.Helper()
 	cert, ca := certificate(t)
 	caFile := filepath.Join(t.TempDir(), "cert.pem")
@@ -67,9 +71,18 @@ func startHarness(t *testing.T, tokens map[string]string, cloud *controlplane.St
 	for name, token := range tokens {
 		credentials[name] = protocol.TokenDigest(token)
 	}
+	publicDomain := domain
+	var localHTTP *httptest.Server
+	var localPublicPort int
+	if hosting != nil {
+		publicDomain = "relay.localhost"
+		localHTTP = httptest.NewUnstartedServer(nil)
+		t.Cleanup(localHTTP.Close)
+		localPublicPort = localHTTP.Listener.Addr().(*net.TCPAddr).Port
+	}
 	gate, err := gateway.New(gateway.Config{
-		ControlHost: control, PublicDomain: domain, PublicPort: port, Devices: credentials,
-		Cloud: cloud, SingleTenant: true,
+		ControlHost: control, PublicDomain: publicDomain, PublicPort: port, Devices: credentials,
+		Cloud: cloud, SingleTenant: hosting == nil, LocalAccounts: hosting != nil, Hosting: hosting, LocalPublicPort: localPublicPort,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
@@ -92,13 +105,20 @@ func startHarness(t *testing.T, tokens map[string]string, cloud *controlplane.St
 	server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}
 	server.EnableHTTP2 = true
 	server.StartTLS()
+	if localHTTP != nil {
+		localHTTP.Config.Handler = gate
+		localHTTP.Start()
+	}
 
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(ca) {
 		t.Fatal("invalid fixture CA")
 	}
 	transport := &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
+			if _, port, _ := net.SplitHostPort(address); localHTTP != nil && port == strconv.Itoa(localPublicPort) {
+				return (&net.Dialer{}).DialContext(ctx, "tcp4", localHTTP.Listener.Addr().String())
+			}
 			return (&net.Dialer{}).DialContext(ctx, "tcp4", server.Listener.Addr().String())
 		},
 		TLSClientConfig:     &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS13},
@@ -125,7 +145,7 @@ func certificate(t *testing.T) (tls.Certificate, []byte) {
 		BasicConstraintsValid: true, IsCA: true,
 		KeyUsage:    x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		DNSNames:    []string{control, "*." + domain},
+		DNSNames:    []string{control, "*." + domain, "*.relay.localhost"},
 	}
 	raw, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
 	if err != nil {

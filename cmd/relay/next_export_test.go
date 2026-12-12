@@ -115,7 +115,7 @@ func TestNextBuildProject(t *testing.T) {
 
 func testNextPreview(t *testing.T, source string) {
 	t.Helper()
-	plan, err := planPreview(source)
+	plan, err := planPreview(t.Context(), source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,4 +150,13 @@ func testNextPreview(t *testing.T, source string) {
 	}
 	cancel()
 	<-exited
+}
+
+func TestNextSecurityBuildMessage(t *testing.T) {
+	log := &nextExportLog{}
+	_, _ = log.Write([]byte("build output\nError [Security"))
+	_, _ = log.Write([]byte("FatalError]: Your version of Next.js is affected by a known security vulnerability."))
+	if !log.securityUpdate || log.requiresServer {
+		t.Fatal("expected the Next.js security error to be classified separately")
+	}
 }

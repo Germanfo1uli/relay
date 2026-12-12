@@ -184,7 +184,7 @@ func Static(ctx context.Context, address, caFile string, loopback bool, token st
 				URL  string
 				Name string
 			}
-			if err := json.Unmarshal(body, &site); err != nil || !validPublicURL(site.URL, strings.ToLower(input.Address)) {
+			if err := json.Unmarshal(body, &site); err != nil || !validPublicationURL(site.URL, strings.ToLower(input.Address), loopback) {
 				if input.Action == "static-create" {
 					_, _ = Static(ctx, address, caFile, loopback, token, StaticRequest{Action: "static-delete", Name: site.Name})
 				}
@@ -197,7 +197,7 @@ func Static(ctx context.Context, address, caFile string, loopback bool, token st
 			if err := json.Unmarshal(body, &site); err == nil && site != nil {
 				input.Progress(StaticProgress{Stage: "availability"})
 				address, _ := site["url"].(string)
-				site["available"] = staticAvailable(ctx, client, address)
+				site["available"] = staticAvailable(ctx, client, address, loopback)
 				body, _ = json.Marshal(site)
 			}
 		}
@@ -231,8 +231,11 @@ func Static(ctx context.Context, address, caFile string, loopback bool, token st
 	}
 }
 
-func staticAvailable(ctx context.Context, client *http.Client, address string) bool {
+func staticAvailable(ctx context.Context, client *http.Client, address string, loopback bool) bool {
 	site, err := parseHTTPSOrigin(address)
+	if err != nil && loopback {
+		site, err = parseLocalPublication(address)
+	}
 	if err != nil {
 		return false
 	}

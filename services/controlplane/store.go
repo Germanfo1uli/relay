@@ -99,8 +99,8 @@ func (s *Store) Invite(ctx context.Context, account string, singleTenant bool) (
 		return "", err
 	}
 	var id int64
-	var disabled bool
-	err = tx.QueryRow(ctx, "SELECT id, disabled FROM relay_accounts WHERE label=$1", account).Scan(&id, &disabled)
+	var disabled, hasPassword bool
+	err = tx.QueryRow(ctx, "SELECT id, disabled, password_hash IS NOT NULL FROM relay_accounts WHERE label=$1", account).Scan(&id, &disabled, &hasPassword)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if singleTenant {
 			var exists bool
@@ -111,12 +111,16 @@ func (s *Store) Invite(ctx context.Context, account string, singleTenant bool) (
 				return "", ErrSingleTenant
 			}
 		}
-		err = tx.QueryRow(ctx, "INSERT INTO relay_accounts(label) VALUES($1) RETURNING id", account).Scan(&id)
+		role := RoleUser
+		if singleTenant {
+			role = RoleAdmin
+		}
+		err = tx.QueryRow(ctx, "INSERT INTO relay_accounts(label, role) VALUES($1,$2) RETURNING id", account, role).Scan(&id)
 	}
 	if err != nil {
 		return "", err
 	}
-	if disabled {
+	if disabled || hasPassword {
 		return "", ErrDenied
 	}
 	if _, err := tx.Exec(ctx, "DELETE FROM relay_invitations WHERE expires_at <= now()"); err != nil {
@@ -141,7 +145,7 @@ func (s *Store) Enroll(ctx context.Context, invitation string) (string, error) {
 	err = s.pool.QueryRow(ctx, `
 		WITH invite AS (
 		    DELETE FROM relay_invitations i USING relay_accounts a
-		    WHERE i.digest=$1 AND i.expires_at>now() AND a.id=i.account_id AND NOT a.disabled
+		    WHERE i.digest=$1 AND i.expires_at>now() AND a.id=i.account_id AND NOT a.disabled AND a.password_hash IS NULL
 		    RETURNING i.account_id
 		)
 		INSERT INTO relay_sessions
@@ -185,6 +189,8 @@ type Tunnel struct {
 	Mode      string     `json:"mode"`
 	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
 	Active    bool       `json:"active"`
+	Published bool       `json:"published"`
+	Disabled  bool       `json:"disabled"`
 }
 
 type Credential struct {
@@ -227,18 +233,19 @@ func (s *Store) Allocate(ctx context.Context, account int64, prefix, mode string
 	if err := lockAddresses(ctx, tx); err != nil {
 		return Allocation{}, err
 	}
-	var id int64
-	if err := tx.QueryRow(ctx, "SELECT id FROM relay_accounts WHERE id=$1 AND NOT disabled FOR UPDATE", account).Scan(&id); err != nil {
+	var role string
+	if err := tx.QueryRow(ctx, "SELECT role FROM relay_accounts WHERE id=$1 AND NOT disabled FOR UPDATE", account).Scan(&role); err != nil {
 		return Allocation{}, err
 	}
-	var total, active int
-	if err := tx.QueryRow(ctx, `SELECT count(*),
-		count(*) FILTER (WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()))
-		FROM relay_tunnels WHERE account_id=$1`, id).Scan(&total, &active); err != nil {
-		return Allocation{}, err
-	}
-	if total >= 2048 || active >= 16 {
-		return Allocation{}, ErrQuota
+	if role == RoleUser {
+		var saved int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM relay_tunnels WHERE account_id=$1
+			AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())`, account).Scan(&saved); err != nil {
+			return Allocation{}, err
+		}
+		if saved >= 16 {
+			return Allocation{}, ErrQuota
+		}
 	}
 	var suffix [6]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
@@ -273,7 +280,7 @@ func (s *Store) Allocate(ctx context.Context, account int64, prefix, mode string
 
 func (s *Store) Tunnels(ctx context.Context, account int64) ([]Tunnel, error) {
 	rows, err := s.pool.Query(ctx, `SELECT name, expires_at, CASE WHEN password_digest IS NOT NULL THEN 'password'
-			WHEN expires_at IS NOT NULL THEN 'temporary' ELSE 'public' END
+			WHEN expires_at IS NOT NULL THEN 'temporary' ELSE 'public' END, published, disabled
 			FROM relay_tunnels WHERE account_id=$1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())
 			ORDER BY created_at DESC`, account)
 	if err != nil {
@@ -283,7 +290,7 @@ func (s *Store) Tunnels(ctx context.Context, account int64) ([]Tunnel, error) {
 	result := make([]Tunnel, 0)
 	for rows.Next() {
 		var row Tunnel
-		if err := rows.Scan(&row.Name, &row.ExpiresAt, &row.Mode); err != nil {
+		if err := rows.Scan(&row.Name, &row.ExpiresAt, &row.Mode, &row.Published, &row.Disabled); err != nil {
 			return nil, err
 		}
 		result = append(result, row)
@@ -297,7 +304,7 @@ func (s *Store) Credential(ctx context.Context, name string) (Credential, error)
 	err := s.pool.QueryRow(ctx, `SELECT t.digest,t.password_digest FROM relay_tunnels t
 		JOIN relay_accounts a ON t.account_id=a.id
 		WHERE t.name=$1 AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>now())
-		AND NOT a.disabled`, name).Scan(&digest, &result.PasswordDigest)
+		AND NOT a.disabled AND NOT t.disabled`, name).Scan(&digest, &result.PasswordDigest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Credential{}, ErrMissing
 	}
@@ -337,9 +344,14 @@ func (s *Store) InvalidTunnels(ctx context.Context, names []string) ([]string, e
 	rows, err := s.pool.Query(ctx, `SELECT name FROM unnest($1::text[]) AS names(name) WHERE NOT EXISTS (
 		SELECT 1 FROM relay_tunnels t JOIN relay_accounts a ON a.id=t.account_id
 		WHERE t.name=names.name AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>now())
-		AND NOT a.disabled)`, names)
+		AND NOT a.disabled AND NOT t.disabled)`, names)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func (s *Store) MarkPublished(ctx context.Context, name string) error {
+	_, err := s.pool.Exec(ctx, "UPDATE relay_tunnels SET published=true WHERE name=$1 AND NOT published", name)
+	return err
 }

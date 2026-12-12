@@ -53,6 +53,7 @@ pub struct QuickView {
     traffic: VecDeque<Traffic>,
     paused: bool,
     active: bool,
+    published: bool,
     checks: u64,
     provider: String,
     expires_at: Option<u64>,
@@ -90,6 +91,12 @@ impl QuickState {
             .is_some_and(|run| run.running.is_some())
     }
 
+    pub fn published_ports(&self) -> impl Iterator<Item = u16> + '_ {
+        self.runs.iter().filter_map(|(&port, run)| {
+            (run.view.published && run.running.is_some()).then_some(port)
+        })
+    }
+
     pub fn snapshot(&self) -> Vec<QuickView> {
         self.runs.values().map(|run| run.view.clone()).collect()
     }
@@ -120,14 +127,12 @@ impl QuickState {
 }
 
 #[tauri::command]
-pub fn quick_start(
-    app: AppHandle,
-    state: State<'_, Desktop>,
-    port: u16,
-    consent: bool,
-    provider: String,
-) -> Result<()> {
-    start(&app, &state, port, consent, &provider)
+pub async fn quick_start(app: AppHandle, port: u16, consent: bool, provider: String) -> Result<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        start(&app, &app.state::<Desktop>(), port, consent, &provider)
+    })
+    .await
+    .map_err(|_| "quickStart")?
 }
 
 pub fn start(
@@ -143,7 +148,11 @@ pub fn start(
     if port == 0 {
         return Err("invalidTunnel");
     }
+    crate::discovery::require_website(port)?;
     let mut inner = state.lock()?;
+    if inner.store.settings()?.account.is_some() {
+        return Err("accountQuickUnavailable");
+    }
     let runs = &inner.quick.runs;
     if inner.quitting || runs.get(&port).is_some_and(|run| run.running.is_some()) {
         return Err("alreadyRunning");
@@ -179,6 +188,7 @@ pub fn start(
                 traffic: VecDeque::new(),
                 paused: false,
                 active: true,
+                published: false,
                 checks: 0,
                 started_at: crate::model::now(),
                 health: None,
@@ -265,6 +275,8 @@ fn handle_event(app: &AppHandle, port: u16, event: Event) {
         run.view.public_url = event
             .public_url
             .filter(|address| valid_link(address, &run.view.provider));
+        run.view.published |= run.view.public_url.is_some()
+            && matches!(run.view.status.as_str(), "published" | "warning");
         run.view.http_status = event.http_status;
         run.view.health = event.health;
         run.view.code = event.code.filter(|code| {

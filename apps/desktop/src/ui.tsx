@@ -31,8 +31,8 @@ export function Badge({ state, children }: { state: Phase | "online" | "offline"
   return <span className={`badge ${state}`}><i aria-hidden/>{children}</span>;
 }
 
-export function PageHeader({ title, description, actions }: { title: string; description: string; actions?: ReactNode }) {
-  return <header className="page-header"><div><h1>{title}</h1><p>{description}</p></div><div className="page-actions">{actions}</div></header>;
+export function PageHeader({ title, description, actions }: { title: string; description?: string; actions?: ReactNode }) {
+  return <header className="page-header"><div><h1>{title}</h1>{description && <p>{description}</p>}</div><div className="page-actions">{actions}</div></header>;
 }
 
 export function Empty({ icon: Icon = RadioTower, title, description, action }: { icon?: LucideIcon; title: string; description?: string; action?: ReactNode }) {

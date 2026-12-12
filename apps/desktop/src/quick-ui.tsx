@@ -115,8 +115,8 @@ export function quickMessage(code: string | null, port: number, lang: Language) 
       ? "Требуется действительное приглашение. Войдите в настройках Gateway."
       : "A valid invitation is required. Sign in from Gateway settings.";
     case "managedNotEnabled": return local
-      ? "На этом Gateway нет управляемой регистрации. Проверьте адрес у его владельца."
-      : "Managed enrollment is unavailable on this Gateway. Check the address with its operator.";
+      ? "Этот шлюз пока принимает вход по приглашению. Вход по логину и паролю ещё недоступен."
+      : "This Gateway still uses invitations. Password sign-in is unavailable.";
     case "managedUnavailable": return local
       ? "Панель управления Gateway не отвечает. Проверьте соединение и состояние сервера."
       : "The Gateway control plane did not respond. Check the connection and server status.";

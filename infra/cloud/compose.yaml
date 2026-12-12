@@ -64,6 +64,7 @@ services:
       - "${RELAY_PUBLIC_PORT:-443}"
       - --health-listen
       - 127.0.0.1:8081
+      - "--shared-tenants=${RELAY_SHARED_TENANTS:-false}"
       - --static-root
       - /var/lib/relay/sites
       - --static-budget-mib

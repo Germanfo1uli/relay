@@ -17,7 +17,7 @@ use crate::model::{
     TunnelView, now, publication_link, safe_code,
 };
 use crate::storage::Store;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::BufReader;
 use std::process::{Child, ChildStdin};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -105,15 +105,11 @@ fn snapshot(state: State<'_, Desktop>) -> Result<Snapshot> {
         .tunnels(Some(&settings.gateway.server))?
         .into_iter()
         .map(|(tunnel, has_token)| {
-            let status = inner
-                .runs
-                .get(&tunnel.id)
-                .map(|run| run.status.clone())
-                .unwrap_or_default();
+            let run = inner.runs.get(&tunnel.id);
             TunnelView {
                 tunnel,
-                has_token,
-                status,
+                has_token: settings.account.is_some() || has_token,
+                status: run.map(|run| run.status.clone()).unwrap_or_default(),
             }
         })
         .collect();
@@ -133,6 +129,7 @@ fn snapshot(state: State<'_, Desktop>) -> Result<Snapshot> {
         .map(|(_, activity)| activity.clone())
         .collect();
     Ok(Snapshot {
+        account_required: settings.account_gateway || option_env!("RELAY_CLOUD_URL").is_some(),
         settings,
         tunnels,
         projects: inner.store.projects()?,
@@ -151,7 +148,12 @@ fn save_settings(app: AppHandle, state: State<'_, Desktop>, settings: Settings) 
     if settings.gateway != saved.gateway && inner.any_active() {
         return Err("stopBeforeChange");
     }
+    if saved.account.is_some() && settings.gateway != saved.gateway {
+        return Err("signOutBeforeGateway");
+    }
     settings.managed_gateway = settings.gateway == saved.gateway && saved.managed_gateway;
+    settings.account_gateway = settings.gateway == saved.gateway && saved.account_gateway;
+    settings.account = saved.account;
     inner.store.save_settings(&settings)?;
     drop(inner);
     if let Some(tray) = app.tray_by_id("relay") {
@@ -182,7 +184,7 @@ async fn check_gateway(app: AppHandle, gateway: Gateway) -> Result<Health> {
 
 #[tauri::command]
 fn save_tunnel(app: AppHandle, state: State<'_, Desktop>, input: TunnelInput) -> Result<i64> {
-    let inner = state.lock()?;
+    let mut inner = state.lock()?;
     if input.id.is_some_and(|id| inner.active(id)) {
         return Err("stopBeforeChange");
     }
@@ -190,7 +192,16 @@ fn save_tunnel(app: AppHandle, state: State<'_, Desktop>, input: TunnelInput) ->
     if server.is_empty() {
         return Err("invalidServer");
     }
+    let port_changed = input.id.is_some_and(|id| {
+        inner
+            .store
+            .tunnel(id)
+            .is_ok_and(|(tunnel, _)| tunnel.port != input.port)
+    });
     let id = inner.store.save_tunnel(&server, input)?;
+    if port_changed {
+        inner.runs.remove(&id);
+    }
     drop(inner);
     changed(&app);
     Ok(id)
@@ -378,7 +389,8 @@ async fn delete_tunnel(app: AppHandle, id: i64) -> Result<()> {
         let settings = inner.store.settings()?;
         if settings.managed_gateway
             && settings.gateway.server == tunnel.server
-            && tunnel.name.starts_with(&format!("site-{}-", tunnel.port))
+            && (settings.account.is_some()
+                || tunnel.name.starts_with(&format!("site-{}-", tunnel.port)))
         {
             let session =
                 secrets::read(&tunnel.server, cloud::SESSION).map_err(|_| "managedUnauthorized")?;
@@ -405,12 +417,12 @@ async fn start_tunnel(app: AppHandle, id: i64, consent: bool) -> Result<()> {
     if !consent {
         return Err("consentRequired");
     }
-    tauri::async_runtime::spawn_blocking(move || start(&app, id))
+    tauri::async_runtime::spawn_blocking(move || start(&app, id, None))
         .await
         .map_err(|_| "agentSpawn")?
 }
 
-fn start(app: &AppHandle, id: i64) -> Result<()> {
+fn start(app: &AppHandle, id: i64, checked_port: Option<u16>) -> Result<()> {
     let desktop = app.state::<Desktop>();
     let tunnel = {
         let inner = desktop.lock()?;
@@ -418,33 +430,56 @@ fn start(app: &AppHandle, id: i64) -> Result<()> {
             return Err("alreadyRunning");
         }
         let (tunnel, has_token) = inner.store.tunnel(id)?;
-        if !has_token {
+        if !has_token && inner.store.settings()?.account.is_none() {
             return Err("tokenRequired");
         }
         tunnel
     };
-    let token = secrets::read(&tunnel.server, &tunnel.name)?;
+    if let Some(port) = checked_port {
+        if port != tunnel.port {
+            return Err("invalidTunnel");
+        }
+    } else {
+        discovery::require_website(tunnel.port)?;
+    }
     let mut inner = desktop.lock()?;
     if inner.active(id) || inner.quitting {
         return Err("alreadyRunning");
     }
     let current = inner.store.tunnel(id)?.0;
-    let gateway = inner.store.settings()?.gateway.validated()?;
+    let settings = inner.store.settings()?;
+    let gateway = settings.gateway.validated()?;
     if current.server != gateway.server
         || current.name != tunnel.name
         || current.server != tunnel.server
+        || current.port != tunnel.port
     {
         return Err("invalidServer");
     }
-    if inner
-        .runs
-        .values()
-        .filter(|run| run.running.is_some())
-        .count()
-        >= 16
-    {
-        return Err("tooManyTunnels");
+    let limit = settings
+        .account
+        .as_ref()
+        .map_or(Some(16), |account| account.max_live);
+    if limit.is_some_and(|max| {
+        inner
+            .runs
+            .values()
+            .filter(|run| run.running.is_some())
+            .count()
+            >= usize::from(max)
+    }) {
+        return Err(if settings.account.is_some() {
+            "hostLimit"
+        } else {
+            "tooManyTunnels"
+        });
     }
+    let credential = if settings.account.is_some() {
+        cloud::SESSION
+    } else {
+        &current.name
+    };
+    let token = secrets::read(&current.server, credential)?;
     let launched = process::share(&gateway, &current, &token)?;
     drop(token);
     inner.runs.insert(
@@ -546,6 +581,9 @@ fn agent_event(app: &AppHandle, id: i64, server: &str, name: &str, event: AgentE
         code: code.clone(),
         connected_at: connected.then(now),
     };
+    if connected {
+        let _ = inner.store.mark_published(id);
+    }
     inner.record(server, name, phase, code);
     let settings = disconnected.then(|| inner.store.settings().ok()).flatten();
     drop(inner);
@@ -596,6 +634,28 @@ async fn local_services() -> Result<Vec<discovery::Service>> {
     tauri::async_runtime::spawn_blocking(discovery::discover)
         .await
         .map_err(|_| "discovery")?
+}
+
+#[tauri::command]
+async fn local_origin_health(app: AppHandle) -> Result<Vec<discovery::OriginHealth>> {
+    let ports = {
+        let desktop = app.state::<Desktop>();
+        let inner = desktop.lock()?;
+        let gateway = inner.store.settings()?.gateway;
+        let mut ports: BTreeSet<_> = inner
+            .store
+            .tunnels(Some(&gateway.server))?
+            .into_iter()
+            .filter_map(|(tunnel, _)| {
+                (tunnel.published && inner.active(tunnel.id)).then_some(tunnel.port)
+            })
+            .collect();
+        ports.extend(inner.quick.published_ports());
+        ports
+    };
+    tauri::async_runtime::spawn_blocking(move || discovery::check_origins(ports))
+        .await
+        .map_err(|_| "discovery")
 }
 
 #[tauri::command]
@@ -912,6 +972,7 @@ fn main() {
             stop_tunnel,
             link_action,
             local_services,
+            local_origin_health,
             save_project,
             delete_project,
             set_membership,
@@ -926,6 +987,11 @@ fn main() {
             quick::quick_link,
             quick::quick_recording,
             cloud::managed_sign_in,
+            cloud::account_sign_in,
+            cloud::account_sign_out,
+            cloud::account_tunnels,
+            cloud::account_link,
+            cloud::admin_domains,
             cloud::managed_publish,
             hosting::hosting_action,
             hosting::hosting_prepare,

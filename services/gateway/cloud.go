@@ -8,22 +8,22 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/hashicorp/yamux"
 	"relay.local/relay/packages/protocol"
 	"relay.local/relay/services/controlplane"
 )
 
-func (g *Gateway) credential(ctx context.Context, name string) ([sha256.Size]byte, bool, error) {
+func (g *Gateway) attachment(ctx context.Context, name string, digest [sha256.Size]byte) (int64, bool, bool, error) {
 	if g.cloud == nil {
-		digest, exists := g.config.Devices[name]
-		return digest, exists, nil
+		expected, exists := g.config.Devices[name]
+		if subtle.ConstantTimeCompare(expected[:], digest[:]) != 1 || !exists {
+			return 0, false, false, controlplane.ErrDenied
+		}
+		return 0, false, false, nil
 	}
 	query, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	credential, err := g.config.Cloud.Credential(query, name)
-	if errors.Is(err, controlplane.ErrMissing) {
-		return credential.Digest, false, nil
-	}
-	return credential.Digest, err == nil, err
+	return g.config.Cloud.Attachment(query, name, digest[:])
 }
 
 func invalidCredential(w http.ResponseWriter) {
@@ -78,6 +78,20 @@ func (g *Gateway) disconnect(name string) {
 	_ = session.Close()
 }
 
+func (g *Gateway) disconnectSession(digest [sha256.Size]byte) {
+	g.mu.Lock()
+	var sessions []*yamux.Session
+	for _, slot := range g.slots {
+		if slot.deviceSession == digest && slot.session != nil {
+			sessions = append(sessions, slot.session)
+		}
+	}
+	g.mu.Unlock()
+	for _, session := range sessions {
+		_ = session.Close()
+	}
+}
+
 func (g *Gateway) cloudReady(ctx context.Context) bool {
 	check, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
@@ -117,9 +131,13 @@ func (g *Gateway) WatchCredentials(ctx context.Context) {
 		case <-tick.C:
 			g.mu.Lock()
 			names := make([]string, 0, len(g.slots))
+			devices := make(map[[sha256.Size]byte]bool)
 			for name, slot := range g.slots {
 				if slot.session != nil {
 					names = append(names, name)
+					if slot.deviceSession != ([sha256.Size]byte{}) {
+						devices[slot.deviceSession] = true
+					}
 				}
 			}
 			g.mu.Unlock()
@@ -135,6 +153,24 @@ func (g *Gateway) WatchCredentials(ctx context.Context) {
 			}
 			for _, name := range invalid {
 				g.disconnect(name)
+			}
+			if len(devices) != 0 {
+				digests := make([][]byte, 0, len(devices))
+				for digest := range devices {
+					digests = append(digests, digest[:])
+				}
+				query, cancel := context.WithTimeout(ctx, 2*time.Second)
+				active, err := g.config.Cloud.ActiveSessions(query, digests)
+				cancel()
+				if err != nil {
+					continue
+				}
+				for _, digest := range active {
+					delete(devices, [sha256.Size]byte(digest))
+				}
+				for digest := range devices {
+					g.disconnectSession(digest)
+				}
 			}
 		}
 	}

@@ -2,15 +2,15 @@ import { WebsiteThumbnail } from "./hosting-dashboard";
 import { useState } from "react";
 import type { MouseEvent, KeyboardEvent, PointerEvent } from "react";
 import {
-  Activity as ActivityIcon, ArrowRight, ArrowUpRight, Atom, Boxes, Braces, Code2, Container, Copy, Folder, Globe2, Hexagon,
-  KeyRound, Link2, MoreHorizontal, PencilLine, Plus, QrCode, RadioTower, RefreshCw, ScanLine, Search, Terminal, X, Zap,
+  ArrowRight, ArrowUpRight, Atom, Boxes, Braces, Code2, Container, Copy, Folder, Globe2, Hexagon,
+  KeyRound, Link2, MoreHorizontal, PencilLine, Plus, QrCode, RefreshCw, ScanLine, Search, Terminal, X, Zap,
 } from "lucide-react";
 import { activePhase } from "./api";
-import type { Language, Project, QuickTunnel, Service, Snapshot, Tunnel } from "./api";
+import type { Language, Project, QuickTunnel, Service, Tunnel } from "./api";
 import { design } from "./design";
 import { describe } from "./i18n";
 import type { T } from "./i18n";
-import { Badge, Banner, Button, Duration, Empty, IconButton, PageHeader } from "./ui";
+import { Badge, Banner, Button, Empty, IconButton, PageHeader } from "./ui";
 import { Route } from "./route";
 import { getHost } from "./views";
 
@@ -136,9 +136,9 @@ function TechIcon({ service }: { service: Service }) {
   return <Terminal size={17}/>;
 }
 
-export function ServicesPage({ t, lang, demo, services, pending, failure, scanEnabled, onRefresh, actions, quickPort, spotlightPort, activePorts, lead, tail }:
+export function ServicesPage({ t, lang, demo, services, pending, failure, scanEnabled, onRefresh, actions, quickPort, spotlightPort, activePorts, lead, tail, onProjectFolder }:
   Common & { services: Service[]; pending: boolean; failure: string; scanEnabled: boolean; onRefresh: () => void; actions: TunnelActions;
-    quickPort?: number; spotlightPort?: number; activePorts: number[]; lead?: React.ReactNode; tail?: React.ReactNode }) {
+    quickPort?: number; spotlightPort?: number; activePorts: number[]; lead?: React.ReactNode; tail?: React.ReactNode; onProjectFolder?: () => void }) {
   const d = design(lang);
   const [query, setQuery] = useState("");
   const term = query.trim().toLocaleLowerCase(lang);
@@ -146,6 +146,7 @@ export function ServicesPage({ t, lang, demo, services, pending, failure, scanEn
   return <>
     <PageHeader title={t("services")} description={t("servicesDesc")} actions={<>
       <IconButton icon={RefreshCw} label={t("refresh")} disabled={demo || pending} onClick={onRefresh}/>
+      {onProjectFolder && <Button icon={Folder} onClick={onProjectFolder}>{lang === "ru" ? "Из папки проекта" : "From project folder"}</Button>}
       <Button icon={Plus} onClick={() => actions.onNew()} disabled={demo}>{t("manualPort")}</Button>
     </>}/>
     {lead}
@@ -208,22 +209,6 @@ export function ProjectsPage({ t, lang, demo, projects, services, tunnels, quick
       </section>
     </div> : <div className="lined-empty"><Empty icon={Boxes} title={t("emptyProjects")} description={t("emptyProjectsDesc")}
       action={<Button icon={Plus} onClick={onNew}>{t("newProject")}</Button>}/></div>}
-  </>;
-}
-
-export function GatewayPage({ t, lang, demo, data, busy, onCheck }: Common & { data: Snapshot; busy: boolean; onCheck: () => void }) {
-  return <>
-    <PageHeader title={t("gateway")} description={data.settings.gateway.server}
-      actions={<Button icon={RefreshCw} loading={busy} onClick={onCheck} disabled={demo}>{t("check")}</Button>}/>
-    <div className="gateway-current"><RadioTower size={20}/><Badge state={data.health.state}>{t(data.health.state)}</Badge>
-      <span className="mono">{t("sessionUptime")} · <Duration since={data.startedAt} t={t}/></span>
-      {data.health.checkedAt && <small>{t("checked")} {new Date(data.health.checkedAt).toLocaleTimeString(lang)}</small>}</div>
-    <div className="work-activity"><h2><ActivityIcon size={16}/>{t("activity")}</h2>
-      {data.activity.length ? <ol className="events">{data.activity.map((activity, index) =>
-        <li key={`${activity.at}:${index}`}><i className={`event-dot ${activity.phase}`}/><div><strong>{activity.tunnel}</strong><span>{t(activity.phase)}</span></div>
-          <time dateTime={new Date(activity.at).toISOString()}>{new Date(activity.at).toLocaleTimeString(lang)}</time></li>,
-      )}</ol> : <p className="quiet">{t("noActivity")}</p>}
-    </div>
   </>;
 }
 

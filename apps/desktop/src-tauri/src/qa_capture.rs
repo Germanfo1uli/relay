@@ -139,11 +139,15 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
             let result = (|| {
                 wait(
                     &window,
-                    "document.querySelector('.welcome-scene h1, .work-canvas h1')",
+                    "document.querySelector('.account-screen h1, .welcome-scene h1, .work-canvas h1')",
                 )?;
                 std::fs::write(folder.join("ready-ms"), crate::model::now().to_string())
                     .map_err(|error| error.to_string())?;
-                if let Some(fixture) = hosting_fixture() {
+                if let Some(credentials) = std::env::var_os("RELAY_QA_ACCOUNTS")
+                    && std::env::var_os("RELAY_TEST_PROFILE").is_some()
+                {
+                    account_scenario(&window, &PathBuf::from(credentials)).map(Some)
+                } else if let Some(fixture) = hosting_fixture() {
                     hosting_scenario(&window, &folder, &fixture).map(Some)
                 } else if let Some(port) = std::env::var("RELAY_QA_QUICK_PORT")
                     .ok()
@@ -167,6 +171,78 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
         });
     }
     Ok(())
+}
+
+fn account_scenario(window: &WebviewWindow, credentials: &Path) -> TestResult<serde_json::Value> {
+    let accounts =
+        Zeroizing::new(std::fs::read_to_string(credentials).map_err(|error| error.to_string())?);
+    let enter = |login: &str, password: &str| {
+        let login = serde_json::to_string(login).map_err(|error| error.to_string())?;
+        let password =
+            Zeroizing::new(serde_json::to_string(password).map_err(|error| error.to_string())?);
+        let source = Zeroizing::new(format!(
+            "const form = document.querySelector('.account-screen form'); q.set(form.elements.login,{login}); q.set(form.elements.password,{}); form.requestSubmit();",
+            *password
+        ));
+        eval(window, &source)
+    };
+    eval(window, include_str!("../../tests/native-scenario.js"))?;
+    wait(
+        window,
+        "document.querySelector('.account-screen') && !document.querySelector('nav')",
+    )?;
+    eval(window, "localStorage.clear();")?;
+    enter("german-admin", "incorrect-qa-password")?;
+    wait(
+        window,
+        "document.querySelector('.account-screen .alert')?.textContent.includes('Проверьте логин и пароль') || document.querySelector('.account-screen')?.textContent.includes('Проверьте логин и пароль')",
+    )?;
+    let mut verified = 0;
+    for line in accounts.lines() {
+        let (login, password) = line.split_once('\t').ok_or("invalid account fixture")?;
+        enter(login, password)?;
+        let signed_in = wait(
+            window,
+            "document.querySelector('.hosting-intro h1') && !document.querySelector('.account-screen')",
+        );
+        if let Err(error) = signed_in {
+            let failure = eval(
+                window,
+                "return document.querySelector('.account-screen [role=alert]')?.textContent ?? '';",
+            )?;
+            return Err(format!("{error}; {failure}"));
+        }
+        wait(window, "document.querySelector('.welcome-content')")?;
+        eval(window, "q.click('Пропустить обучение');")?;
+        eval(
+            window,
+            "document.querySelector('.rail-bottom button[aria-label=Профиль]').click();",
+        )?;
+        let role = if login.ends_with("-admin") {
+            "Администратор"
+        } else {
+            "Пользователь"
+        };
+        wait(
+            window,
+            &format!("document.querySelector('.account-profile')?.textContent.includes('{role}')"),
+        )?;
+        eval(
+            window,
+            "document.querySelector('.account-profile .button').click();",
+        )?;
+        wait(
+            window,
+            "document.querySelector('.account-screen') && !document.querySelector('nav')",
+        )?;
+        verified += 1;
+    }
+    if verified != 2 {
+        return Err("expected two test accounts".into());
+    }
+    Ok(
+        serde_json::json!({"status":"passed","engine":"WKWebView","accounts":verified,"logout":true,"invalidPassword":true}),
+    )
 }
 
 fn capture(window: &WebviewWindow, output: PathBuf) -> TestResult<()> {
@@ -689,12 +765,27 @@ fn scenario(
     folder: &Path,
     fixture: &Fixture,
 ) -> TestResult<serde_json::Value> {
+    eval(
+        window,
+        "const ipc = window.__TAURI_INTERNALS__; ipc.invoke('snapshot').then(({settings}) => {
+            return ipc.invoke('save_settings', {settings: {...settings, language: 'en'}});
+        }).then(() => {
+            localStorage.removeItem('relay-hosting-onboarding');
+            location.reload();
+        });",
+    )?;
+    wait(
+        window,
+        "document.documentElement.lang === 'en' && document.querySelector('.welcome-content')",
+    )?;
     eval(window, include_str!("../../tests/native-scenario.js"))?;
     wait(window, "q.has('Welcome to Relay')")?;
     eval(
         window,
-        "q.click('Skip the guide'); document.querySelector('.side-gateway').click();",
+        "q.click('Skip the guide'); document.querySelector('nav button[aria-label=Diagnostics]').click();",
     )?;
+    wait(window, "q.has('Set up Gateway')")?;
+    eval(window, "q.click('Set up Gateway');")?;
     wait(window, "document.querySelector('.welcome-scene h1')")?;
     let a = fixture
         .tunnels

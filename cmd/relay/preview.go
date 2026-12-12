@@ -15,10 +15,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"relay.local/relay/services/statichost"
 )
 
 type previewPlan struct {
 	Directory   string `json:"directory"`
+	Output      string `json:"output,omitempty"`
 	Manager     string `json:"manager"`
 	Framework   string `json:"framework"`
 	BuildScript string `json:"buildScript"`
@@ -26,8 +29,18 @@ type previewPlan struct {
 	Digest      string `json:"digest"`
 }
 
-func planPreview(dir string) (previewPlan, error) {
+func planPreview(ctx context.Context, dir string) (previewPlan, error) {
 	absolute, info, data, err := readProject(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		static, inspectErr := inspectProject(ctx, dir)
+		if inspectErr != nil {
+			return previewPlan{}, inspectErr
+		}
+		if static.Output != "" {
+			return previewPlan{Directory: static.Directory, Output: static.Output, Framework: "html",
+				Digest: fmt.Sprintf("%x", sha256.Sum256([]byte("html\x00"+static.Output)))}, nil
+		}
+	}
 	if err != nil {
 		return previewPlan{}, err
 	}
@@ -43,9 +56,6 @@ func planPreview(dir string) (previewPlan, error) {
 	}
 	switch plan.Framework {
 	case "next":
-		if info.Scripts["start"] == "" {
-			return previewPlan{}, errors.New("Next.js preview needs a production start script")
-		}
 	case "vite":
 		if info.Dependencies["@sveltejs/kit"] != "" || info.DevDependencies["@sveltejs/kit"] != "" ||
 			info.Dependencies["nuxt"] != "" || info.DevDependencies["nuxt"] != "" ||
@@ -59,7 +69,21 @@ func planPreview(dir string) (previewPlan, error) {
 	if err != nil {
 		return previewPlan{}, err
 	}
-	plan.Digest = fmt.Sprintf("%x", sha256.Sum256(append(data, []byte("\x00"+plan.Manager+"\x00"+absolute)...)))
+	hash := sha256.New()
+	_, _ = hash.Write(data)
+	_, _ = io.WriteString(hash, "\x00"+plan.Manager+"\x00"+absolute)
+	if plan.Framework == "next" {
+		if root, err := os.OpenRoot(absolute); err == nil {
+			defer root.Close()
+			for _, name := range nextConfigNames {
+				if config, err := readProjectFile(root, name); err == nil {
+					_, _ = io.WriteString(hash, "\x00"+name+"\x00")
+					_, _ = hash.Write(config)
+				}
+			}
+		}
+	}
+	plan.Digest = fmt.Sprintf("%x", hash.Sum(nil))
 	return plan, nil
 }
 
@@ -74,13 +98,18 @@ func previewCLI(ctx context.Context, args []string) error {
 	if *dir == "" {
 		return errors.New("use relay preview --dir PROJECT")
 	}
-	plan, err := planPreview(*dir)
+	plan, err := planPreview(ctx, *dir)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Working directory: %s\nBuild: %s run build\n", plan.Directory, plan.Manager)
-	if plan.Framework == "next" {
-		fmt.Printf("Serve: %s run start (127.0.0.1, separate port)\n", plan.Manager)
+	fmt.Printf("Working directory: %s\n", plan.Directory)
+	if plan.BuildScript != "" {
+		fmt.Printf("Build: %s run build\n", plan.Manager)
+	}
+	if plan.Framework == "html" {
+		fmt.Printf("Serve: %s via Relay on 127.0.0.1\n", plan.Output)
+	} else if plan.Framework == "next" {
+		fmt.Printf("Serve: out/ if exported, otherwise %s run start (127.0.0.1)\n", plan.Manager)
 	} else {
 		fmt.Println("Serve: dist/ via Relay on 127.0.0.1")
 	}
@@ -88,7 +117,10 @@ func previewCLI(ctx context.Context, args []string) error {
 		return nil
 	}
 	return runPreview(ctx, plan, *port, os.Stdout, func(phase string, port int) {
-		if phase == "ready" {
+		if phase == "ready" || phase == "ready-export" {
+			if phase == "ready-export" {
+				fmt.Println("Using existing out/ export")
+			}
 			fmt.Printf("Listening on http://127.0.0.1:%d — use Local Sites to publish\n", port)
 		}
 	})
@@ -98,9 +130,17 @@ func runPreview(ctx context.Context, plan previewPlan, port int, logs io.Writer,
 	if port != 0 && (port < 1024 || port > 65535) {
 		return errors.New("preview port must be 0 or between 1024 and 65535")
 	}
+	if plan.Framework == "html" {
+		root, err := os.OpenRoot(plan.Output)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		return serveLocalExport(ctx, port, root, report)
+	}
 	manager, err := exec.LookPath(plan.Manager)
 	if err != nil {
-		return fmt.Errorf("%s is unavailable in PATH", plan.Manager)
+		return errBuildTool
 	}
 	report("building", 0)
 	build, stopBuild := context.WithTimeout(ctx, 15*time.Minute)
@@ -121,7 +161,22 @@ func runPreview(ctx context.Context, plan previewPlan, port int, logs io.Writer,
 			return errors.New("project dependencies are missing; install them with the selected package manager")
 		}
 	}
-	if err := previewProcess(build, logs, directory, manager, "run", "build"); err != nil {
+	nextLog := &nextExportLog{}
+	buildLogs := logs
+	if plan.Framework == "next" {
+		buildLogs = io.MultiWriter(logs, nextLog)
+	}
+	if err := previewProcess(build, buildLogs, directory, manager, "run", "build"); err != nil {
+		if nextLog.securityUpdate {
+			root, exportErr := openNextPreviewExport(plan.Directory)
+			if exportErr != nil {
+				return errNextSecurity
+			}
+			defer root.Close()
+			return serveLocalExport(ctx, port, root, func(_ string, port int) {
+				report("ready-export", port)
+			})
+		}
 		return fmt.Errorf("build failed: %w", err)
 	}
 	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
@@ -131,6 +186,13 @@ func runPreview(ctx context.Context, plan previewPlan, port int, logs io.Writer,
 	defer listener.Close()
 	address := listener.Addr().String()
 	if plan.Framework == "next" {
+		if exportRoot, err := openNextPreviewExport(directory); err == nil {
+			defer exportRoot.Close()
+			return servePreview(ctx, listener, statichost.ExportHandler(exportRoot), report)
+		}
+		if plan.StartScript == "" {
+			return errors.New("Next.js build did not export HTML and has no production start script")
+		}
 		listener.Close()
 		_, chosen, _ := net.SplitHostPort(address)
 		start := []string{"run", "start"}
@@ -152,7 +214,7 @@ func runPreview(ctx context.Context, plan previewPlan, port int, logs io.Writer,
 	if index, err := root.Stat("index.html"); err != nil || !index.Mode().IsRegular() {
 		return errors.New("dist/ must contain a static index.html")
 	}
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -179,12 +241,48 @@ func runPreview(ctx context.Context, plan previewPlan, port int, logs io.Writer,
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		http.ServeFileFS(w, r, root.FS(), name)
-	}), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
+	})
+	return servePreview(ctx, listener, handler, report)
+}
+
+func openNextPreviewExport(directory string) (*os.Root, error) {
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	info, err := root.Lstat("out")
+	if err != nil || !info.IsDir() {
+		return nil, errors.New("no Next.js export")
+	}
+	output, err := root.OpenRoot("out")
+	if err != nil {
+		return nil, err
+	}
+	info, err = output.Lstat("index.html")
+	if err != nil || !info.Mode().IsRegular() {
+		_ = output.Close()
+		return nil, errors.New("no Next.js index")
+	}
+	return output, nil
+}
+
+func serveLocalExport(ctx context.Context, port int, root *os.Root, report func(string, int)) error {
+	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	return servePreview(ctx, listener, statichost.ExportHandler(root), report)
+}
+
+func servePreview(ctx context.Context, listener net.Listener, handler http.Handler, report func(string, int)) error {
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
 	defer server.Close()
 	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
 	defer stop()
 	report("ready", listener.Addr().(*net.TCPAddr).Port)
-	err = server.Serve(listener)
+	err := server.Serve(listener)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
