@@ -76,13 +76,30 @@ if ($rect.Left -lt $workArea.Left - 8 -or $rect.Right -gt $workArea.Right + 8 -o
 
 # Automation reads the rendered accessibility tree of the installed release.
 # It does not expose a WebView2 debugger endpoint.
-$null = Find-Until { Find-AnyName @('Добро пожаловать в Relay', 'Welcome to Relay') } 'WebView2 did not render the Welcome dialog'
-$skip = Find-Until { Find-AnyName @('Пропустить обучение', 'Skip the guide') } 'WebView2 did not render the Skip guide button'
-$skip.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-$null = Find-Until { Find-AnyName @('Обзор', 'Overview', 'Relay Cloud') } 'WebView2 did not render the Overview screen'
-$button = Find-Until { Find-AnyName @('Локальные сайты', 'Local Sites') } 'WebView2 did not render the Local Sites navigation'
-Save-Window 'Relay-Windows-Home.png'
-$button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-$null = Find-Until { Find-AnyName @('Порт вручную', 'Manual port') } 'WebView2 did not render the Local Sites controls'
-Save-Window 'Relay-Windows-Local-Sites.png'
-Write-Output 'Installed Relay 0.6.2 rendered Overview and Local Sites through WebView2'
+try {
+  [void][RelayWindow]::SetForegroundWindow([IntPtr]$window.Current.NativeWindowHandle)
+  $null = Find-Until { Find-AnyName @('Добро пожаловать в Relay', 'Welcome to Relay') } 'WebView2 did not render the Welcome dialog'
+  $null = Find-Until {
+    $skip = Find-AnyName @('Пропустить обучение', 'Skip the guide')
+    if ($null -ne $skip) {
+      try { $skip.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() } catch {}
+      Start-Sleep -Milliseconds 300
+    }
+    Find-AnyName @('Обзор', 'Overview', 'Relay Cloud')
+  } 'WebView2 did not render the Overview screen'
+  $button = Find-Until { Find-AnyName @('Локальные сайты', 'Local Sites') } 'WebView2 did not render the Local Sites navigation'
+  Save-Window 'Relay-Windows-Home.png'
+  $null = Find-Until {
+    $nav = Find-AnyName @('Локальные сайты', 'Local Sites')
+    if ($null -ne $nav) {
+      try { $nav.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() } catch {}
+      Start-Sleep -Milliseconds 300
+    }
+    Find-AnyName @('Порт вручную', 'Manual port')
+  } 'WebView2 did not render the Local Sites controls'
+  Save-Window 'Relay-Windows-Local-Sites.png'
+  Write-Output 'Installed Relay 0.6.2 rendered Overview and Local Sites through WebView2'
+} catch {
+  try { Save-Window 'Relay-Windows-Failure.png' } catch {}
+  throw
+}
